@@ -229,7 +229,7 @@ describe('Phase E1: no HTML or script sinks in shipped code', () => {
     for (const file of listFiles(PUBLIC_DIR, '.html')) {
       const html = fs.readFileSync(file, 'utf8');
       expect(html).not.toMatch(/\son[a-z]+\s*=/i);
-      for (const [, attributes, inline] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      for (const [, attributes, inline] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)) {
         expect(attributes).toMatch(/\bsrc="\/(?!\/)/);
         expect(inline.trim()).toBe('');
       }
