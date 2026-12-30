@@ -1,5 +1,15 @@
 let ctxNodeId = null;
 
+function _isCtxPendingId(id) {
+  return typeof id === 'string' && id.startsWith('pending-');
+}
+
+function _ctxToast(msg) {
+  if (window.overlay && typeof window.overlay.toast === 'function') {
+    window.overlay.toast(msg);
+  }
+}
+
 function showCtxMenu(e, nodeId) {
   const menu = document.getElementById('ctx-menu');
   if (!menu) return;
@@ -20,10 +30,18 @@ function hideCtxMenu() {
 
 async function ctxDeletePerson(nodeId) {
   if (!nodeId) return;
-  if (!confirm('Delete this person? This cannot be undone.')) return;
+  if (_isCtxPendingId(nodeId)) {
+    _ctxToast('This person is waiting for admin approval and cannot be deleted yet.');
+    return;
+  }
+  const mod = window.__moderation || {};
+  const msg = (mod.enabled && !mod.admin)
+    ? 'Submit a request to delete this person for admin approval?'
+    : 'Delete this person? This cannot be undone.';
+  if (!confirm(msg)) return;
   try {
     const result = await mutate.deletePerson(nodeId);
-    if (!result.pending) {
+    if (!result.pending && !result.noop) {
       setState({ persons: result.persons, relationships: result.relationships });
     }
   } catch (err) {
@@ -42,6 +60,10 @@ function initCtxMenu() {
   btnAddChild && btnAddChild.addEventListener('click', () => {
     const id = ctxNodeId;
     hideCtxMenu();
+    if (_isCtxPendingId(id)) {
+      _ctxToast('Wait for admin approval before adding children to this pending person.');
+      return;
+    }
     if (typeof openNew === 'function') openNew(id);
   });
 
@@ -57,18 +79,15 @@ function initCtxMenu() {
     ctxDeletePerson(id);
   });
 
-  // Hide on click outside
   document.addEventListener('click', (e) => {
     if (menu.style.display === 'block' && !menu.contains(e.target)) {
       hideCtxMenu();
     }
   });
 
-  // Hide on Escape
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hideCtxMenu();
   });
-
 }
 
 window.showCtxMenu = showCtxMenu;

@@ -60,14 +60,16 @@ export function createOverlay({ slug = 'mock', storage, client } = {}) {
     try {
       const raw = store.getItem(overlayKey);
       const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? parsed.filter((e) => e && e.id && e.change) : [];
     } catch {
       return memoryEntries.slice();
     }
   }
 
   function write(entries) {
-    memoryEntries = Array.isArray(entries) ? entries.slice() : [];
+    memoryEntries = Array.isArray(entries)
+      ? entries.filter((e) => e && e.id && e.change).slice()
+      : [];
     if (!store) return;
     try {
       store.setItem(overlayKey, JSON.stringify(memoryEntries));
@@ -77,6 +79,7 @@ export function createOverlay({ slug = 'mock', storage, client } = {}) {
   }
 
   function add(entry) {
+    if (!entry || !entry.id || !entry.change) return;
     const entries = read();
     entries.push(entry);
     write(entries);
@@ -104,14 +107,33 @@ export function createOverlay({ slug = 'mock', storage, client } = {}) {
       if (!change) continue;
       const { entity, op_type, target_id, payload = {} } = change;
       if (entity === 'person' && op_type === 'update' && target_id) {
-        persons = persons.map((p) => (p.id === target_id ? { ...p, ...payload, __pending: true } : p));
+        const { parent_id: nextParentId, ...personPatch } = payload;
+        persons = persons.map((p) => (p.id === target_id ? { ...p, ...personPatch, __pending: true } : p));
+        if (nextParentId !== undefined) {
+          relationships = relationships.filter((r) => r.child_id !== target_id);
+          if (nextParentId) {
+            relationships.push({
+              id: `pending-rel-${id}`,
+              parent_id: nextParentId,
+              child_id: target_id,
+              __pending: true,
+            });
+          }
+        }
       } else if (entity === 'person' && op_type === 'create') {
-        const tempId = `pending-${id || Math.random().toString(16).slice(2)}`;
-        persons.push({ id: tempId, gender: 'M', ...payload, __pending: true });
-        if (payload.parent_id) {
+        const tempId = `pending-${id}`;
+        const { parent_id: parentId, ...personFields } = payload;
+        persons.push({
+          id: tempId,
+          gender: 'M',
+          ...personFields,
+          __pending: true,
+          __pendingCreate: true,
+        });
+        if (parentId) {
           relationships.push({
             id: `pending-rel-${tempId}`,
-            parent_id: payload.parent_id,
+            parent_id: parentId,
             child_id: tempId,
             __pending: true,
           });

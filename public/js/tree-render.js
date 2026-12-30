@@ -480,6 +480,33 @@ function addCollapseToggle(g, id, cx, cy, isCollapsed) {
   g.appendChild(t);
 }
 
+function escapeCssValue(value) {
+  const s = String(value);
+  return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+    ? CSS.escape(s)
+    : s.replace(/([^\w-])/g, '\\$1');
+}
+
+function addPendingBadge(g, x, y, lang) {
+  const badge = svgEl('g', { class: 'pending-badge' });
+  const label = lang === 'hi' ? 'लंबित' : 'Pending';
+  const w = 52;
+  const h = 15;
+  badge.appendChild(svgEl('rect', {
+    x, y: y - h + 2, width: w, height: h, rx: 7,
+    fill: '#f7ecd5', stroke: '#b57e22', 'stroke-width': 1,
+  }));
+  const t = svgEl('text', {
+    x: x + w / 2, y: y - h / 2 + 2,
+    'text-anchor': 'middle', 'dominant-baseline': 'central',
+    'font-size': 9, 'font-weight': 'bold', fill: '#5c3d1e',
+  });
+  t.textContent = label;
+  t.setAttribute('font-family', FONT);
+  badge.appendChild(t);
+  g.appendChild(badge);
+}
+
 function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, depthById, hasChildren, parentOf) {
   const nodeGroup = svgEl('g', { class: 'nodes' });
   const metrics = (typeof NodeMetrics !== 'undefined') ? NodeMetrics : null;
@@ -497,7 +524,7 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
     const isPatriarch = focalId && person.id === focalId;
 
     const g = svgEl('g', {
-      class: 'node',
+      class: person.__pending ? 'node node--pending' : 'node',
       'data-id': person.id,
       'data-name-en': person.name_en || '',
       'data-name-hi': person.name_hi || '',
@@ -537,6 +564,10 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
       addEditIcon(g, person.id, x + pos.width - 11, y + 11);
     }
 
+    if (person.__pending) {
+      addPendingBadge(g, x + 2, y - 2, lang);
+    }
+
     addAddChildIcon(g, person.id, x + pos.width - 11, y + nodeH + 12);
     if (hasChildren.has(pos.id)) {
       addCollapseToggle(g, pos.id, x + pos.width / 2, y + nodeH, collapsed.has(pos.id));
@@ -550,7 +581,7 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
       const seen = {};
       while (cur && !seen[cur]) {
         seen[cur] = true;
-        const el = nodeGroup.querySelector(`.node[data-id="${cur}"]`);
+        const el = nodeGroup.querySelector(`.node[data-id="${escapeCssValue(cur)}"]`);
         if (el) el.classList.add('chain');
         cur = parentOf[cur];
       }
@@ -576,13 +607,6 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
   }
 
   svg.appendChild(nodeGroup);
-}
-
-function formatYears(birth, death) {
-  if (birth && death) return `${birth} – ${death}`;
-  if (birth) return `b. ${birth}`;
-  if (death) return `d. ${death}`;
-  return '';
 }
 
 window.renderTree = renderTree;

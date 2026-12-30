@@ -11,12 +11,23 @@ let serverBase = { tree: null, persons: [], relationships: [] };
 let activeClient = null;
 let activeOverlay = null;
 
+function escapeCss(val) {
+  const s = String(val);
+  return typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(s) : s.replace(/([^\w-])/g, '\\$1');
+}
+
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
 function handleStateRender(next, prev) {
-  if (next.tree === prev.tree && next.persons === prev.persons
-      && next.relationships === prev.relationships && next.lang === prev.lang) return;
-  if (typeof window.renderTree === 'function') window.renderTree(next);
-  if (typeof window.__reapplyScale === 'function') window.__reapplyScale();
-  if (typeof window.updateMinimap === 'function') window.updateMinimap();
+  if (next.tree === prev.tree && next.persons === prev.persons && next.relationships === prev.relationships && next.lang === prev.lang) return;
+  window.renderTree?.(next);
+  window.__reapplyScale?.();
+  window.updateMinimap?.();
 }
 
 export function refreshWithOverlay() {
@@ -26,16 +37,52 @@ export function refreshWithOverlay() {
 
 export function editTitle() {
   const st = getState();
-  if (st.locked || !st.tree) return;
+  if (st.locked || !st.tree || typeof document === 'undefined' || !document.body) return;
   const hi = st.lang === 'hi';
   const field = hi ? 'title_hi' : 'title_en';
-  const v = window.prompt(`Tree title (${hi ? 'Hindi' : 'English'}):`, st.tree[field] || '');
-  if (v === null) return;
-  const nv = v.trim();
-  if (field === 'title_en' && !nv) return;
-  window.mutate.updateTitle(field, nv)
-    .then((r) => { if (!r.pending) setState({ tree: r.tree }); })
-    .catch((e) => console.error('Title update failed:', e.message));
+
+  let dlg = document.getElementById('title-edit-dialog');
+  if (!dlg) { dlg = makeEl('dialog', 'passcode-dialog'); dlg.id = 'title-edit-dialog'; document.body.appendChild(dlg); }
+  dlg.textContent = '';
+
+  const label = `Edit Tree Title (${hi ? 'Hindi' : 'English'})`;
+  const form = makeEl('form', 'passcode-form');
+  const input = Object.assign(makeEl('input', hi ? 'passcode-input devanagari' : 'passcode-input'), {
+    type: 'text', id: 'title-edit-input', maxLength: 120, value: st.tree[field] || '',
+  });
+  input.setAttribute('aria-label', label);
+
+  const errEl = Object.assign(makeEl('div', 'form-error'), { hidden: true });
+  const actions = makeEl('div', 'dialog-actions');
+  const cancelBtn = Object.assign(makeEl('button', 'btn-secondary', 'Cancel'), { type: 'button' });
+  cancelBtn.addEventListener('click', () => dlg.close());
+  const saveBtn = Object.assign(makeEl('button', 'btn-primary', 'Save'), { type: 'submit' });
+  actions.append(cancelBtn, saveBtn);
+  form.append(input, errEl, actions);
+  dlg.append(makeEl('h3', '', label), form);
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nv = input.value.trim();
+    if (field === 'title_en' && !nv) { errEl.textContent = 'English title is required.'; errEl.hidden = false; return; }
+    if (nv === (st.tree[field] || '').trim()) { dlg.close(); return; }
+    errEl.hidden = true;
+    saveBtn.disabled = true;
+    try {
+      const r = await window.mutate.updateTitle(field, nv);
+      if (r && !r.pending && !r.noop && r.tree) setState({ tree: r.tree });
+      dlg.close();
+    } catch (err) {
+      errEl.textContent = (err && err.message) || 'Title update failed.';
+      errEl.hidden = false;
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  if (typeof dlg.showModal === 'function') dlg.showModal();
+  else dlg.show?.();
+  input.focus();
 }
 
 async function loadModerationState(client) {
@@ -49,6 +96,7 @@ async function loadModerationState(client) {
     console.warn('Settings load failed; moderation defaults OFF:', err.message);
   }
   try {
+    // Calls GET /api/v/:slug/auth/status which always returns HTTP 200 (zero 401 noise).
     const auth = await client.authStatus();
     moderation.admin = auth.is_village_admin === true;
   } catch {
@@ -80,7 +128,7 @@ function focusPerson(nameEn) {
     if (!viewport) return;
     if (typeof window.__setScale === 'function') window.__setScale(DEFAULT_ZOOM);
     const node = nameEn
-      ? document.querySelector(`.node[data-name-en="${(typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(nameEn) : nameEn}"]`)
+      ? document.querySelector(`.node[data-name-en="${escapeCss(nameEn)}"]`)
       : document.querySelector('.node');
     if (!node) {
       viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
@@ -93,8 +141,7 @@ function focusPerson(nameEn) {
 
 export function focusOnPerson(id) {
   const viewport = document.getElementById('tree-viewport');
-  const escaped = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(id) : id;
-  const node = document.querySelector(`.node[data-id="${escaped}"]`);
+  const node = document.querySelector(`.node[data-id="${escapeCss(id)}"]`);
   if (!viewport || !node) return;
   scrollNodeIntoView(viewport, node, true);
   node.classList.add('search-hit');
@@ -122,23 +169,12 @@ function renderDemoBanner(client) {
   if (!client.isMock) { banner.hidden = true; return; }
 
   banner.textContent = '';
-  const text = document.createElement('span');
-  text.className = 'demo-banner-text';
-  text.textContent = 'Demo mode · changes stay in your browser';
-
-  const actions = document.createElement('div');
-  actions.className = 'demo-banner-actions';
-
-  const adminLink = document.createElement('a');
+  const actions = makeEl('div', 'demo-banner-actions');
+  const adminLink = makeEl('a', 'demo-banner-link', 'Open Demo Admin');
   adminLink.href = '/mock/admin';
-  adminLink.className = 'demo-banner-link';
-  adminLink.textContent = 'Open Demo Admin';
-
-  const resetBtn = document.createElement('button');
+  const resetBtn = makeEl('button', 'demo-banner-btn', 'Reset Demo');
   resetBtn.type = 'button';
   resetBtn.id = 'btn-reset-demo';
-  resetBtn.className = 'demo-banner-btn';
-  resetBtn.textContent = 'Reset Demo';
   resetBtn.addEventListener('click', async () => {
     resetBtn.disabled = true;
     try {
@@ -157,7 +193,7 @@ function renderDemoBanner(client) {
   });
 
   actions.append(adminLink, resetBtn);
-  banner.append(text, actions);
+  banner.append(makeEl('span', 'demo-banner-text', 'Demo mode · changes stay in your browser'), actions);
   banner.hidden = false;
 }
 
@@ -171,9 +207,8 @@ function applyLock(locked) {
   btn.textContent = '';
   const icon = document.createElement('i');
   icon.setAttribute('data-lucide', locked ? 'lock' : 'lock-open');
-  const lbl = document.createElement('span');
+  const lbl = makeEl('span', '', locked ? 'Locked' : 'Editing');
   lbl.id = 'lock-label';
-  lbl.textContent = locked ? 'Locked' : 'Editing';
   btn.append(icon, lbl);
   if (window.lucide && window.lucide.createIcons) window.lucide.createIcons(btn);
 }
@@ -216,24 +251,13 @@ function wireSearch() {
 
     results.textContent = '';
     if (!matches.length) {
-      const empty = document.createElement('div');
-      empty.className = 'search-empty';
-      empty.textContent = 'No matches';
-      results.appendChild(empty);
+      results.appendChild(makeEl('div', 'search-empty', 'No matches'));
     } else {
       for (const p of matches) {
-        const item = document.createElement('div');
-        item.className = 'search-item';
+        const item = makeEl('div', 'search-item');
         item.dataset.id = p.id;
-        const en = document.createElement('span');
-        en.textContent = p.name_en || '(unnamed)';
-        item.appendChild(en);
-        if (p.name_hi) {
-          const hi = document.createElement('span');
-          hi.className = 'hi';
-          hi.textContent = p.name_hi;
-          item.appendChild(hi);
-        }
+        item.appendChild(makeEl('span', '', p.name_en || '(unnamed)'));
+        if (p.name_hi) item.appendChild(makeEl('span', 'hi', p.name_hi));
         results.appendChild(item);
       }
     }
@@ -315,7 +339,6 @@ async function init() {
   activeClient = createVillageClient({ slug, mode: 'tree' });
   activeOverlay = createOverlay({ slug, client: activeClient });
 
-  // Approved transitional Stage C compatibility bridge
   Object.assign(window, {
     api: activeClient, overlay: activeOverlay, setState, refreshWithOverlay, editTitle, focusOnPerson,
   });

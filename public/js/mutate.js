@@ -3,13 +3,10 @@
 // moderation queue (anonymous contributor while moderation is ON).
 //
 // Returns for the DIRECT path:
-//   create/update/delete person → { persons, relationships }
-//   updateTitle                 → { tree }
+//   create/update/delete person -> { persons, relationships }
+//   updateTitle                 -> { tree }
 // Returns for the QUEUED path:
-//   { pending: true, id, change }
-//
-// The optimistic localStorage overlay + "submitted for approval" toast for the
-// queued path is layered on in overlay.js (Phase 2.11).
+//   { pending: true, id, change } or { pending: false, noop: true }
 
 function _isQueued() {
   const m = window.__moderation || {};
@@ -20,8 +17,10 @@ function _state() {
   return window.__state || { persons: [], relationships: [], tree: null };
 }
 
-// overlay.js provides the persistent client_token; null is acceptable to the
-// server if overlay isn't present.
+function _isPendingId(id) {
+  return typeof id === 'string' && id.startsWith('pending-');
+}
+
 function _token() {
   return (window.overlay && typeof window.overlay.token === 'function')
     ? window.overlay.token()
@@ -32,15 +31,24 @@ function _token() {
 // toast the contributor, and refresh the view so they see their pending edit.
 async function _queue(change) {
   const res = await api.submitChange({ ...change, client_token: _token() });
-  if (window.overlay) {
+  if (res && res.status === 'noop') {
+    if (window.overlay && typeof window.overlay.toast === 'function') {
+      window.overlay.toast('No changes to save');
+    }
+    return { pending: false, noop: true };
+  }
+  if (window.overlay && res && res.id) {
     window.overlay.add({ id: res.id, change });
     window.overlay.toast('Submitted to admin for approval');
   }
   if (typeof window.refreshWithOverlay === 'function') window.refreshWithOverlay();
-  return { pending: true, id: res.id, change };
+  return { pending: true, id: res && res.id, change };
 }
 
 async function createPersonWithParent(data, parentId) {
+  if (_isPendingId(parentId)) {
+    throw new Error('Wait for admin approval before adding children to this pending person.');
+  }
   if (_isQueued()) {
     const payload = { ...data };
     if (parentId) payload.parent_id = parentId;
@@ -56,9 +64,15 @@ async function createPersonWithParent(data, parentId) {
   return { persons, relationships };
 }
 
-// reparent: { changed: bool, to: parentId|null } — applied only on the direct path.
+// reparent: { changed: bool, to: parentId|null } — direct path only; locked when queued.
 async function updatePerson(id, data, reparent) {
+  if (_isPendingId(id)) {
+    throw new Error('This person is waiting for admin approval and cannot be edited yet.');
+  }
   if (_isQueued()) {
+    if (reparent && reparent.changed) {
+      throw new Error('Re-parenting requires an admin while moderation is enabled.');
+    }
     return _queue({ op_type: 'update', entity: 'person', target_id: id, payload: { ...data } });
   }
   const person = await api.updatePerson(id, data);
@@ -79,6 +93,9 @@ async function updatePerson(id, data, reparent) {
 }
 
 async function deletePerson(id) {
+  if (_isPendingId(id)) {
+    throw new Error('This person is waiting for admin approval and cannot be deleted yet.');
+  }
   if (_isQueued()) {
     return _queue({ op_type: 'delete', entity: 'person', target_id: id });
   }

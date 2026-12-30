@@ -91,29 +91,6 @@ body {
   justify-content: center;
 }
 
-#tree-title {
-  font-family: 'Tiro Devanagari Hindi', Georgia, serif;
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: var(--ink);
-  border-bottom: 1px dashed var(--ink-faint);
-  min-width: 80px;
-  outline: none;
-  padding: 2px 4px;
-}
-
-#tree-title:focus {
-  border-bottom-color: var(--accent);
-  background: rgba(92, 61, 30, 0.05);
-}
-
-.title-hint {
-  width: 14px;
-  height: 14px;
-  color: var(--ink-faint);
-  flex-shrink: 0;
-}
-
 .toolbar-btn {
   display: flex;
   align-items: center;
@@ -475,12 +452,6 @@ main {
 }
 .check-label input { width: 15px; height: 15px; }
 
-/* T10: hint when the title is empty */
-#tree-title:empty::before {
-  content: 'Tree title…';
-  color: var(--ink-faint);
-}
-
 /* T9: stronger minimap framing so it doesn't blend into the canvas */
 #minimap-holder { border: 1px solid #C4BCAF; }
 
@@ -488,9 +459,11 @@ main {
 body.locked .node { cursor: default; }
 body.locked .affordance { display: none !important; }
 body.locked #btn-add-person { display: none; }
-body.locked #tree-title { border-bottom-color: transparent; cursor: default; }
-body.locked .title-hint { display: none; }
 #btn-lock[aria-pressed="false"] { background: var(--chip-bg); border-color: var(--ink-muted); }
+
+/* Pending moderation overlay card styling */
+.node--pending > rect { stroke-dasharray: 5 3; }
+.pending-badge { pointer-events: none; }
 
 /* ── Search (toolbar) ──────────────────────────────────────────────────── */
 #search-wrap { position: relative; display: flex; align-items: center; margin-left: 4px; }

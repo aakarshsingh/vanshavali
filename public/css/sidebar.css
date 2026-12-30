@@ -206,17 +206,17 @@
 }
 #spouse-fields[hidden] { display: none; }
 
-/* Deceased toggle + death fields: muted grey so they recede by design */
-.deceased-toggle {
-  color: #9a9388 !important;
-  font-weight: 400 !important;
-  font-size: 0.8rem;
-}
-.deceased-toggle input { accent-color: #9a9388; }
+/* Death fields: muted grey so they recede by design */
 #death-field label,
 #spouse-death-field label { color: #9a9388; }
 #death-field input,
 #spouse-death-field input { color: #6f685e; border-color: #d8d0c2; }
+
+.parent-locked-hint {
+  display: block;
+  margin-left: 0;
+  margin-top: 2px;
+}
 
 /* Spouse section heading (labels inside drop the repeated "Spouse") */
 .spouse-heading {
