@@ -27,11 +27,21 @@ async function seedFromJson() {
   if (existing.rows[0]) {
     treeId = existing.rows[0].id;
   } else {
+    const slug = seed.slug || 'demo';
+    const hasStrip = Boolean(seed.focal_person_id);
     const t = await pool.query(
-      'INSERT INTO tree (title_en, title_hi, show_years_deceased, show_birth_year_living) VALUES ($1, $2, TRUE, TRUE) RETURNING id',
-      [seed.title_en || 'Vanshavali', seed.title_hi || 'वंशावली']
+      `INSERT INTO tree (slug, title_en, title_hi, ancestor_strip_enabled, ancestor_era_caption, show_years_deceased, show_birth_year_living)
+       VALUES ($1, $2, $3, $4, $5, TRUE, TRUE) RETURNING id`,
+      [
+        slug,
+        seed.title_en || 'Vanshavali',
+        seed.title_hi || 'वंशावली',
+        hasStrip,
+        seed.ancestor_era_caption || null,
+      ]
     );
     treeId = t.rows[0].id;
+    await pool.query('INSERT INTO tree_passcode (tree_id) VALUES ($1)', [treeId]);
   }
 
   const idMap = {};
@@ -57,6 +67,13 @@ async function seedFromJson() {
       vals
     );
     idMap[p.id || r.rows[0].id] = r.rows[0].id;
+  }
+
+  if (seed.focal_person_id && idMap[seed.focal_person_id]) {
+    await pool.query('UPDATE tree SET focal_person_id = $1 WHERE id = $2', [
+      idMap[seed.focal_person_id],
+      treeId,
+    ]);
   }
 
   let relCount = 0;

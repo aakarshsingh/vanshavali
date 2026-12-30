@@ -1,22 +1,29 @@
+// Person add/edit sidebar.
+// Uses non-destructive CSS/attribute toggling (hidden + disabled) for
+// .admin-only and .year-tier groups so mid-session unlock works without reload.
+
+import { getState, setState } from './store.js';
+import { attachTransliterate, DEMO_UNAVAILABLE_MSG } from './transliterate.js';
+
 let sidebarMode = 'new';
-let sidebarParentId = null;
 let sidebarPersonId = null;
-let sidebarOrigParentId = null; // current parent when editing (for re-parent detection)
+let sidebarOrigParentId = null;
 
 function findParentId(personId) {
-  const rels = (window.__state && window.__state.relationships) || [];
-  const rel = rels.find(r => r.child_id === personId);
+  const rels = getState().relationships || [];
+  const rel = rels.find((r) => r.child_id === personId);
   return rel ? rel.parent_id : '';
 }
 
-// All descendants of personId — excluded as re-parent targets to avoid cycles.
 function descendantsOf(personId) {
-  const rels = (window.__state && window.__state.relationships) || [];
+  const rels = getState().relationships || [];
   const childrenOf = {};
   for (const r of rels) (childrenOf[r.parent_id] = childrenOf[r.parent_id] || []).push(r.child_id);
   const set = new Set();
   (function walk(id) {
-    for (const c of (childrenOf[id] || [])) { if (!set.has(c)) { set.add(c); walk(c); } }
+    for (const c of (childrenOf[id] || [])) {
+      if (!set.has(c)) { set.add(c); walk(c); }
+    }
   })(personId);
   return set;
 }
@@ -51,26 +58,26 @@ function getSidebarEls() {
   };
 }
 
-// Two-tier form: non-admins get only Name + Gender + Spouse name/gender. The
-// detail inputs (.admin-only: birth/death/Living/sequence/notes/spouse years)
-// are REMOVED from the DOM for non-admins — not merely hidden — so they can
-// never be read or submitted. Applied lazily on sidebar open (idempotent):
-// `window.__moderation.admin` is resolved asynchronously by
-// main.loadModerationState() after DOMContentLoaded, so doing this at init time
-// would always see admin:false. Removal is permanent for the session; admin
-// status doesn't change mid-session.
-function applyAdminTier() {
-  const mod = window.__moderation || {};
-  if (mod.admin) return; // admins keep the full detail tier
-  // When deceased years are public (show_years_deceased ON), non-admins keep the
-  // year tier (Living + birth/death, person and spouse) so they can contribute
-  // them through the normal approval path. Everything else admin-only (sequence,
-  // notes) is still removed from the DOM — never readable or submittable.
-  // Toggle OFF → the whole admin-only tier is removed as before.
-  const selector = mod.showYearsDeceased
-    ? '#person-form .admin-only:not(.year-tier)'
-    : '#person-form .admin-only';
-  document.querySelectorAll(selector).forEach((el) => el.remove());
+// Non-destructive two-tier visibility toggle: hides and disables restricted
+// .admin-only / .year-tier groups without removing them from the DOM so a
+// mid-session unlock or settings change reveals them without page reload.
+export function applyAdminTier(moderationOverride, docOverride) {
+  const mod = moderationOverride || getState().moderation || {};
+  const doc = docOverride || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return;
+
+  const isAdmin = Boolean(mod.admin);
+  const showYearTier = Boolean(isAdmin || mod.showYearsDeceased || mod.showBirthYearLiving);
+
+  doc.querySelectorAll('#person-form .admin-only').forEach((group) => {
+    const isYearGroup = group.classList && group.classList.contains('year-tier');
+    const visible = isYearGroup ? showYearTier : isAdmin;
+    group.hidden = !visible;
+    group.setAttribute('aria-hidden', String(!visible));
+    group.querySelectorAll('input, textarea, select').forEach((field) => {
+      field.disabled = !visible;
+    });
+  });
 }
 
 function showError(el, msg) {
@@ -85,14 +92,11 @@ function clearError(el) {
   el.hidden = true;
 }
 
-// Show/hide the spouse fields based on the Married checkbox.
 function setMarried(els, on) {
   if (els.married) els.married.checked = !!on;
   if (els.spouseFields) els.spouseFields.hidden = !on;
 }
 
-// "Living" is checked by default (positive framing). Death year is shown only
-// when Living is UNchecked — so it stays hidden for the living, esp. children.
 function setLiving(els, alive) {
   if (els.living) els.living.checked = !!alive;
   if (els.deathField) els.deathField.hidden = !!alive;
@@ -105,12 +109,11 @@ function setSpouseLiving(els, alive) {
   if (alive && els.spouseDeath) els.spouseDeath.value = '';
 }
 
-function collectForm(els) {
+export function collectForm(els) {
   const genderEl = els.form.querySelector('[name="gender"]:checked');
   const spouseGenderEl = els.form.querySelector('[name="spouse_gender"]:checked');
   const married = !!(els.married && els.married.checked);
 
-  // Public tier (always present): name + gender + spouse name/gender.
   const data = {
     name_en: els.nameEn.value.trim(),
     name_hi: els.nameHi.value.trim() || null,
@@ -120,30 +123,24 @@ function collectForm(els) {
     spouse_gender: married && spouseGenderEl ? spouseGenderEl.value : null,
   };
 
-  // Year tier (.year-tier): present for admins always, and for non-admins when
-  // deceased years are public. `els.living` is the sentinel. Person and spouse
-  // life-status are read independently (only one half may be deceased).
-  if (els.living) {
-    const deceased = !els.living.checked;                          // unchecked Living = deceased
+  if (els.living && !els.living.disabled) {
+    const deceased = !els.living.checked;
     const spouseDeceased = married && !(els.spouseLiving && els.spouseLiving.checked);
-    data.birth_year = els.birth && els.birth.value ? parseInt(els.birth.value, 10) : null;
-    data.death_year = deceased && els.death && els.death.value ? parseInt(els.death.value, 10) : null;
+    data.birth_year = els.birth && !els.birth.disabled && els.birth.value ? parseInt(els.birth.value, 10) : null;
+    data.death_year = deceased && els.death && !els.death.disabled && els.death.value ? parseInt(els.death.value, 10) : null;
     data.deceased = deceased;
-    data.spouse_birth_year = married && els.spouseBirth && els.spouseBirth.value ? parseInt(els.spouseBirth.value, 10) : null;
-    data.spouse_death_year = spouseDeceased && els.spouseDeath && els.spouseDeath.value ? parseInt(els.spouseDeath.value, 10) : null;
+    data.spouse_birth_year = married && els.spouseBirth && !els.spouseBirth.disabled && els.spouseBirth.value
+      ? parseInt(els.spouseBirth.value, 10) : null;
+    data.spouse_death_year = spouseDeceased && els.spouseDeath && !els.spouseDeath.disabled && els.spouseDeath.value
+      ? parseInt(els.spouseDeath.value, 10) : null;
     data.spouse_deceased = spouseDeceased;
   }
-  // Admin-only detail tier: only include keys whose inputs still exist, so a
-  // non-admin payload never carries (and the no-op guard never trips on)
-  // sequence / notes the contributor can't actually set.
-  if (els.seq) data.sequence = els.seq.value ? parseInt(els.seq.value, 10) : null;
-  if (els.notes) data.notes = els.notes.value.trim() || null;
+
+  if (els.seq && !els.seq.disabled) data.sequence = els.seq.value ? parseInt(els.seq.value, 10) : null;
+  if (els.notes && !els.notes.disabled) data.notes = els.notes.value.trim() || null;
   return data;
 }
 
-// Client no-op guard (Phase 2.24): true if any field in `data` differs from the
-// current record. Mirrors the server — '' is treated as null and values compare
-// as strings so 1950 (number) equals "1950" (text).
 function hasChanges(current, data) {
   const norm = (v) => (v === '' || v === null || v === undefined ? null : v);
   return Object.keys(data).some((k) => {
@@ -167,17 +164,32 @@ function populateForm(els, person) {
   if (els.spouseBirth) els.spouseBirth.value = person.spouse_birth_year != null ? person.spouse_birth_year : '';
   if (els.spouseDeath) els.spouseDeath.value = person.spouse_death_year != null ? person.spouse_death_year : '';
   if (els.notes) els.notes.value = person.notes || '';
+
   const genderRadio = els.form.querySelector(`[name="gender"][value="${person.gender || 'M'}"]`);
   if (genderRadio) genderRadio.checked = true;
   const spouseGenderRadio = person.spouse_gender
     ? els.form.querySelector(`[name="spouse_gender"][value="${person.spouse_gender}"]`)
     : null;
   if (spouseGenderRadio) spouseGenderRadio.checked = true;
-  // A person is "married" if they have a spouse name recorded.
+
   setMarried(els, !!(person.spouse_en || person.spouse_hi));
-  // Living unless flagged deceased or a death year exists (back-compat).
   setLiving(els, !(person.deceased || person.death_year != null));
   setSpouseLiving(els, !(person.spouse_deceased || person.spouse_death_year != null));
+}
+
+function resetChips() {
+  const isMock = getState().isMock;
+  ['chips-name', 'chips-spouse'].forEach((id) => {
+    const c = document.getElementById(id);
+    if (!c) return;
+    c.textContent = '';
+    if (isMock) {
+      const span = document.createElement('span');
+      span.className = 'chip-msg';
+      span.textContent = DEMO_UNAVAILABLE_MSG;
+      c.appendChild(span);
+    }
+  });
 }
 
 function resetForm(els) {
@@ -186,11 +198,7 @@ function resetForm(els) {
   setMarried(els, false);
   setLiving(els, true);
   setSpouseLiving(els, true);
-  // Clear any leftover transliteration chips from a previous person.
-  ['chips-name', 'chips-spouse'].forEach((id) => {
-    const c = document.getElementById(id);
-    if (c) c.innerHTML = '';
-  });
+  resetChips();
   const btnAddChild = document.getElementById('btn-add-child');
   if (btnAddChild) btnAddChild.hidden = true;
 }
@@ -201,43 +209,44 @@ function openSidebar(els) {
   els.nameEn.focus();
 }
 
-function closeSidebar() {
+export function closeSidebar() {
   const els = getSidebarEls();
   if (!els.sidebar) return;
   els.sidebar.classList.remove('open');
   els.sidebar.setAttribute('aria-hidden', 'true');
   sidebarMode = 'new';
-  sidebarParentId = null;
   sidebarPersonId = null;
   sidebarOrigParentId = null;
 }
 
-// Populate the Parent <select> from current state; preselect selectedId.
-// excludeIds: a Set of person ids to omit (self + descendants when editing).
 function populateParentOptions(els, selectedId, excludeIds) {
   if (!els.parent) return;
-  const state = window.__state;
-  const persons = (state && state.persons) || [];
+  const persons = getState().persons || [];
   const skip = excludeIds || new Set();
-  const opts = ['<option value="">— none (root) —</option>'];
+  els.parent.textContent = '';
+
+  const noneOpt = document.createElement('option');
+  noneOpt.value = '';
+  noneOpt.textContent = '— none (root) —';
+  els.parent.appendChild(noneOpt);
+
   for (const p of persons) {
     if (skip.has(p.id)) continue;
-    const sel = p.id === selectedId ? ' selected' : '';
-    const label = (p.name_en || '(unnamed)').replace(/[<>&]/g, (c) =>
-      ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
-    opts.push(`<option value="${p.id}"${sel}>${label}</option>`);
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name_en || '(unnamed)';
+    if (p.id === selectedId) opt.selected = true;
+    els.parent.appendChild(opt);
   }
-  els.parent.innerHTML = opts.join('');
 }
 
-function openNew(parentId) {
-  if (window.__locked) return;
+export function openNew(parentId) {
+  if (getState().locked) return;
   applyAdminTier();
   const els = getSidebarEls();
   if (!els.sidebar) return;
 
   sidebarMode = 'new';
-  sidebarParentId = parentId || null;
   sidebarPersonId = null;
 
   resetForm(els);
@@ -248,22 +257,19 @@ function openNew(parentId) {
   openSidebar(els);
 }
 
-function openEdit(personId) {
-  if (window.__locked) return;
+export function openEdit(personId) {
+  if (getState().locked) return;
   applyAdminTier();
   const els = getSidebarEls();
   if (!els.sidebar) return;
 
-  const state = window.__state;
-  const person = state && state.persons.find(p => p.id === personId);
+  const person = (getState().persons || []).find((p) => p.id === personId);
   if (!person) return;
 
   sidebarMode = 'edit';
-  sidebarParentId = null;
   sidebarPersonId = personId;
 
   resetForm(els);
-  // Show the actual current parent and allow re-parenting (excluding self + descendants).
   sidebarOrigParentId = findParentId(personId);
   const exclude = descendantsOf(personId);
   exclude.add(personId);
@@ -271,6 +277,7 @@ function openEdit(personId) {
   if (els.parentGroup) els.parentGroup.hidden = false;
   els.title.textContent = 'Edit Person';
   els.btnDelete.hidden = false;
+  els.btnDelete.disabled = false;
   const btnAddChild = document.getElementById('btn-add-child');
   if (btnAddChild) btnAddChild.hidden = false;
   populateForm(els, person);
@@ -289,7 +296,7 @@ async function handleSubmit(e) {
   }
 
   const selectedParent = (els.parent && els.parent.value) || null;
-  const hasNodes = window.__state.persons && window.__state.persons.length > 0;
+  const hasNodes = (getState().persons || []).length > 0;
   if (sidebarMode === 'new' && !selectedParent && hasNodes) {
     showError(els.error, 'Select a parent — the tree already has a root.');
     return;
@@ -298,25 +305,23 @@ async function handleSubmit(e) {
   els.btnSave.disabled = true;
   try {
     if (sidebarMode === 'new') {
-      const result = await mutate.createPersonWithParent(data, selectedParent);
+      const result = await window.mutate.createPersonWithParent(data, selectedParent);
       if (!result.pending) {
         setState({ persons: result.persons, relationships: result.relationships });
       }
     } else {
-      // Re-parent if the parent selection changed (applied on the direct path).
       const selectedParentNow = (els.parent && els.parent.value) || null;
       const reparent = {
         changed: selectedParentNow !== (sidebarOrigParentId || null),
         to: selectedParentNow,
       };
-      // No-op guard: nothing changed (fields and parent) → skip the write.
-      const current = window.__state.persons.find((p) => p.id === sidebarPersonId);
+      const current = (getState().persons || []).find((p) => p.id === sidebarPersonId);
       if (current && !reparent.changed && !hasChanges(current, data)) {
         if (window.overlay && window.overlay.toast) window.overlay.toast('No changes to save');
         closeSidebar();
         return;
       }
-      const result = await mutate.updatePerson(sidebarPersonId, data, reparent);
+      const result = await window.mutate.updatePerson(sidebarPersonId, data, reparent);
       if (!result.pending) {
         setState({ persons: result.persons, relationships: result.relationships });
       }
@@ -336,24 +341,24 @@ async function handleDelete() {
   const els = getSidebarEls();
   els.btnDelete.disabled = true;
   try {
-    const result = await mutate.deletePerson(sidebarPersonId);
+    const result = await window.mutate.deletePerson(sidebarPersonId);
     closeSidebar();
     if (!result.pending) {
       setState({ persons: result.persons, relationships: result.relationships });
     }
   } catch (err) {
     showError(els.error, err.message || 'Delete failed.');
+  } finally {
     els.btnDelete.disabled = false;
   }
 }
 
-function initSidebar() {
+export function initSidebar({ client } = {}) {
   const els = getSidebarEls();
   if (!els.sidebar) return;
 
   els.btnClose && els.btnClose.addEventListener('click', closeSidebar);
   els.form && els.form.addEventListener('submit', handleSubmit);
-  // Enter in any text/number input saves (textarea keeps normal newlines).
   els.form && els.form.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
       e.preventDefault();
@@ -375,14 +380,18 @@ function initSidebar() {
   const btnAddPerson = document.getElementById('btn-add-person');
   btnAddPerson && btnAddPerson.addEventListener('click', () => openNew(null));
 
-  // Phase 13 hook: wire transliterate chips if available
-  if (typeof attachTransliterate === 'function') {
-    attachTransliterate(els.nameEn, els.nameHi);
-    attachTransliterate(els.spouseEn, els.spouseHi);
-  }
+  const isMock = Boolean(client ? client.isMock : getState().isMock);
+  const translitOpts = {
+    isMock,
+    client,
+    translit: client ? (t) => client.transliterate(t) : null,
+  };
+  attachTransliterate(els.nameEn, els.nameHi, translitOpts);
+  attachTransliterate(els.spouseEn, els.spouseHi, translitOpts);
 }
 
-window.openNew = openNew;
-window.openEdit = openEdit;
-window.closeSidebar = closeSidebar;
-document.addEventListener('DOMContentLoaded', initSidebar);
+if (typeof window !== 'undefined') {
+  window.openNew = openNew;
+  window.openEdit = openEdit;
+  window.closeSidebar = closeSidebar;
+}

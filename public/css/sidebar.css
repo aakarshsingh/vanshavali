@@ -228,8 +228,9 @@
   margin-bottom: 8px;
 }
 
-/* The death-year wrappers are .form-group (display:flex), which overrode the
-   [hidden] attribute — force them hidden so death year only shows when
-   "Living" is unchecked. */
+/* The death-year and tiered admin wrappers are .form-group (display:flex), which
+   overrides the [hidden] attribute — force hidden form groups not to display so
+   non-destructive toggling hides restricted fields cleanly without DOM removal. */
+.form-group[hidden],
 #death-field[hidden],
 #spouse-death-field[hidden] { display: none !important; }

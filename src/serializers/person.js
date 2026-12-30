@@ -1,24 +1,45 @@
-// Auth-aware person serializer — the single control point for what the PUBLIC
-// (unauthenticated) API exposes. Admins receive the full row; the public view
-// soft-hides year fields based on TWO global, life-status-keyed tree toggles
-// (Pivot R5, 2.21A):
-//   showYearsDeceased    → deceased people show BOTH birth + death years.
-//   showBirthYearLiving  → living people show their birth year only (a living
-//                          person never exposes a death year publicly).
+// Auth-aware person serializer — single control point for what the PUBLIC API
+// exposes. Uses an explicit public field allowlist so private notes, retired
+// hide flags, or unexpected joined columns can never leak.
+//   showYearsDeceased    -> deceased people show birth + death years.
+//   showBirthYearLiving  -> living people show birth year only (never death year).
 // Spouse fields mirror the person rule, keyed off `spouse_deceased`.
-// Pure + immutable: the input row is never mutated.
+// Pure and immutable: input rows are never mutated.
 
-// Never sent to the public, regardless of any toggle. The two `*_death_year_hidden`
-// flags are the retired R2.14 per-card model — left dormant in the schema but kept
-// out of the public payload here.
-const ALWAYS_PRIVATE = ['notes', 'death_year_hidden', 'spouse_death_year_hidden'];
+const ALWAYS_PRIVATE = Object.freeze([
+  'notes',
+  'death_year_hidden',
+  'spouse_death_year_hidden',
+]);
+
+const PUBLIC_PERSON_FIELDS = Object.freeze([
+  'id',
+  'tree_id',
+  'name_en',
+  'name_hi',
+  'birth_year',
+  'death_year',
+  'deceased',
+  'spouse_en',
+  'spouse_hi',
+  'spouse_birth_year',
+  'spouse_death_year',
+  'spouse_deceased',
+  'spouse_gender',
+  'gender',
+  'sequence',
+  'x_pos',
+  'y_pos',
+]);
 
 function serializePerson(row, { isAdmin = false, showYearsDeceased = false, showBirthYearLiving = false } = {}) {
   if (!row) return row;
-  if (isAdmin) return row; // admins see everything
+  if (isAdmin) return row;
 
-  const out = { ...row };
-  for (const f of ALWAYS_PRIVATE) delete out[f];
+  const out = {};
+  for (const field of PUBLIC_PERSON_FIELDS) {
+    if (row[field] !== undefined) out[field] = row[field];
+  }
 
   // Person years, keyed off life-status.
   if (row.deceased) {
@@ -28,7 +49,7 @@ function serializePerson(row, { isAdmin = false, showYearsDeceased = false, show
     }
   } else {
     if (!showBirthYearLiving) delete out.birth_year;
-    delete out.death_year; // living: never expose a death year publicly
+    delete out.death_year;
   }
 
   // Spouse years mirror the rule on the spouse's life-status.
@@ -49,4 +70,9 @@ function serializePersons(rows, opts) {
   return (rows || []).map((r) => serializePerson(r, opts));
 }
 
-module.exports = { serializePerson, serializePersons, ALWAYS_PRIVATE };
+module.exports = {
+  serializePerson,
+  serializePersons,
+  ALWAYS_PRIVATE,
+  PUBLIC_PERSON_FIELDS,
+};

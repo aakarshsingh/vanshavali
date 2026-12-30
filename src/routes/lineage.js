@@ -1,128 +1,186 @@
 const express = require('express');
-const router = express.Router();
+const router = express.Router({ mergeParams: true });
 const pool = require('../db/client');
-const { requireAdmin } = require('../middleware/auth');
+const { requireVillageAdmin } = require('../middleware/auth');
 const { applyChange, withTransaction } = require('../services/mutations');
+const { recordLineageAudit } = require('../services/changelog');
+const { lineagePutSchema, validateBody } = require('../validation/schemas');
 
-// The ancestor lineage is the single-child chain ABOVE the focal person. It is
-// admin-managed as one ordered list: editing this endpoint reconciles the whole
-// chain in a single transaction, which is what keeps the single parent→child
-// invariant intact through insert/remove/reorder (a multi-call client
-// orchestration could corrupt the chain on partial failure).
-
-const FOCAL_NAME = '';
 const ANCESTOR_FIELDS = ['name_en', 'name_hi', 'birth_year', 'death_year', 'deceased'];
-const MAX_CHAIN = 25;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function badRequest(msg) {
   const err = new Error(msg);
   err.code = 'BAD_REQUEST';
+  err.status = 400;
   return err;
 }
 
-// Walk the single-child chain from the root until the focal (name match) or a
-// branch point. Returns the ordered ancestor ids (above focal) + the focalId.
-// Mirrors splitTree() on the client — the server can't import client JS.
-function walkChain(persons, relationships, focalNameEn) {
+// Walk the single-child chain from root until reaching the focal person (by ID
+// or case-insensitive name substring) or a branch point. Guarded with `visited`
+// so a corrupted cycle can never hang the request.
+function walkChain(persons, relationships, focal) {
   const childrenOf = {};
   const byId = {};
-  for (const p of persons) { childrenOf[p.id] = []; byId[p.id] = p; }
+  for (const p of persons) {
+    childrenOf[p.id] = [];
+    byId[p.id] = p;
+  }
   for (const r of relationships) {
-    if (childrenOf[r.parent_id] !== undefined) childrenOf[r.parent_id].push(r.child_id);
+    if (childrenOf[r.parent_id] !== undefined) {
+      childrenOf[r.parent_id].push(r.child_id);
+    }
   }
   const hasParent = new Set(relationships.map((r) => r.child_id));
   const roots = persons.filter((p) => !hasParent.has(p.id)).map((p) => p.id);
   const root = roots.length > 0 ? roots[0] : (persons[0] && persons[0].id) || null;
 
+  const focalPersonId = focal && typeof focal === 'object' ? (focal.focalPersonId || null) : null;
+  const focalNameEn = typeof focal === 'string'
+    ? focal
+    : (focal && typeof focal === 'object' ? (focal.focalNameEn || '') : '');
+  const target = focalNameEn.toLowerCase();
+
+  // When an explicit focal_person_id exists in the graph, walk upward along
+  // its single-child ancestor chain directly so unrelated roots cannot mask it.
+  if (focalPersonId && byId[focalPersonId]) {
+    return walkUpFromFocal(byId, childrenOf, relationships, focalPersonId);
+  }
+
   const chain = [];
-  const target = (focalNameEn || '').toLowerCase();
+  const visited = new Set();
   let current = root;
   let focalId = null;
-  while (current) {
+
+  while (current && !visited.has(current)) {
+    visited.add(current);
     const p = byId[current];
     if (!p) break;
-    if (target && (p.name_en || '').toLowerCase().includes(target)) { focalId = current; break; }
+    if (target && (p.name_en || '').toLowerCase().includes(target)) {
+      focalId = current;
+      break;
+    }
     const ch = childrenOf[current] || [];
-    if (ch.length !== 1) { focalId = current; break; }
+    if (ch.length !== 1) {
+      focalId = current;
+      break;
+    }
     chain.push(current);
     current = ch[0];
   }
+
   if (!focalId) focalId = current || root;
   return { chain, focalId, byId };
 }
 
-async function loadGraph(conn) {
-  const tree = (await conn.query('SELECT id FROM tree LIMIT 1')).rows[0];
-  if (!tree) throw badRequest('No tree exists yet');
-  const persons = (await conn.query('SELECT * FROM person WHERE tree_id = $1', [tree.id])).rows;
-  const relationships = (await conn.query('SELECT * FROM relationship WHERE tree_id = $1', [tree.id])).rows;
-  return { treeId: tree.id, persons, relationships };
-}
-
-function validateAncestors(input) {
-  if (!Array.isArray(input)) return 'ancestors must be an array';
-  if (input.length > MAX_CHAIN) return `ancestors cannot exceed ${MAX_CHAIN} generations`;
-  for (const a of input) {
-    if (!a || typeof a !== 'object') return 'each ancestor must be an object';
-    if (!a.name_en || typeof a.name_en !== 'string' || !a.name_en.trim()) return 'each ancestor needs a name_en';
-    if (a.id !== undefined && a.id !== null && !UUID_RE.test(a.id)) return 'ancestor id must be a UUID';
-    for (const f of ['birth_year', 'death_year']) {
-      const v = a[f];
-      if (v !== undefined && v !== null && v !== '') {
-        const y = parseInt(v, 10);
-        if (isNaN(y) || y < 1000 || y > 2100) return `${f} must be between 1000 and 2100`;
-      }
-    }
+function walkUpFromFocal(byId, childrenOf, relationships, focalPersonId) {
+  const parentOf = new Map();
+  for (const r of relationships) {
+    if (!parentOf.has(r.child_id)) parentOf.set(r.child_id, r.parent_id);
   }
-  return null;
+  const chain = [];
+  const visited = new Set([focalPersonId]);
+  let curr = parentOf.get(focalPersonId);
+  while (curr && byId[curr] && !visited.has(curr)) {
+    visited.add(curr);
+    if ((childrenOf[curr] || []).length !== 1) break;
+    chain.unshift(curr);
+    curr = parentOf.get(curr);
+  }
+  return { chain, focalId: focalPersonId, byId };
 }
 
-function pickFields(a) {
+async function loadGraph(conn, treeId) {
+  const [personsRes, relRes] = await Promise.all([
+    conn.query('SELECT * FROM person WHERE tree_id = $1', [treeId]),
+    conn.query('SELECT * FROM relationship WHERE tree_id = $1', [treeId]),
+  ]);
+  return { treeId, persons: personsRes.rows, relationships: relRes.rows };
+}
+
+function pickFields(ancestor) {
   const out = {};
-  for (const f of ANCESTOR_FIELDS) if (a[f] !== undefined) out[f] = a[f];
+  for (const f of ANCESTOR_FIELDS) {
+    if (ancestor[f] !== undefined) out[f] = ancestor[f];
+  }
   return out;
 }
 
-// Reconcile the whole ancestor chain to `inputAncestors` (ordered root→youngest)
-// inside the caller's transaction. Returns { focalId, ancestorIds }.
-async function reconcileLineage(client, inputAncestors) {
-  const { treeId, persons, relationships } = await loadGraph(client);
-  const { chain: currentChain, focalId } = walkChain(persons, relationships, FOCAL_NAME);
+// Reconcile the ancestor chain to `inputAncestors` (root -> youngest) inside a
+// transaction, serialized per village with `pg_advisory_xact_lock` on real Postgres.
+async function reconcileLineage(client, treeId, inputAncestors, { focalPersonId = null, adminId = null } = {}) {
+  if (client.isMockPool !== true) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [treeId]);
+  }
+
+  const { persons, relationships } = await loadGraph(client, treeId);
+  const { chain: currentChain, focalId, byId } = walkChain(persons, relationships, { focalPersonId });
   if (!focalId) throw badRequest('No focal person to anchor the lineage');
 
-  // 1. Update existing ancestors (partial/no-op merge) or create new ones.
+  const currentChainSet = new Set(currentChain);
+  const seenIds = new Set();
+  for (const a of inputAncestors) {
+    if (!a.id) continue;
+    if (seenIds.has(a.id)) {
+      throw badRequest('Duplicate ancestor id in lineage');
+    }
+    seenIds.add(a.id);
+    if (!currentChainSet.has(a.id)) {
+      throw badRequest('Ancestor id is not part of the current lineage chain');
+    }
+  }
+
+  const beforeChain = currentChain.map((id) => byId[id]);
+
+  // 1. Update existing chain ancestors or create new ones.
   const desiredIds = [];
   for (const a of inputAncestors) {
     const fields = pickFields(a);
     if (a.id) {
-      await applyChange(client, { op_type: 'update', entity: 'person', target_id: a.id, payload: fields });
+      await applyChange(client, {
+        treeId,
+        op_type: 'update',
+        entity: 'person',
+        target_id: a.id,
+        payload: fields,
+      });
       desiredIds.push(a.id);
     } else {
-      const r = await applyChange(client, { op_type: 'create', entity: 'person', payload: { ...fields, tree_id: treeId } });
+      const r = await applyChange(client, {
+        treeId,
+        op_type: 'create',
+        entity: 'person',
+        payload: fields,
+      });
       desiredIds.push(r.after.person.id);
     }
   }
 
-  // 2. Delete ancestors that were dropped from the chain (cascade clears their edges).
+  // 2. Delete dropped chain ancestors.
   const desiredSet = new Set(desiredIds);
   for (const id of currentChain) {
     if (!desiredSet.has(id)) {
-      await applyChange(client, { op_type: 'delete', entity: 'person', target_id: id });
+      await applyChange(client, {
+        treeId,
+        op_type: 'delete',
+        entity: 'person',
+        target_id: id,
+      });
     }
   }
 
-  // 3. Clear the incoming edge of every surviving lineage node + the focal, so we
-  //    can rebuild a clean linear chain. Descendant edges (child_id outside scope)
-  //    are never touched.
+  // 3. Clear incoming edges for surviving lineage nodes + focal within this village.
   const scope = new Set([...desiredIds, focalId]);
-  const fresh = (await client.query('SELECT id, child_id FROM relationship WHERE tree_id = $1', [treeId])).rows;
+  const fresh = (await client.query(
+    'SELECT id, child_id FROM relationship WHERE tree_id = $1',
+    [treeId]
+  )).rows;
   for (const r of fresh) {
-    if (scope.has(r.child_id)) await client.query('DELETE FROM relationship WHERE id = $1', [r.id]);
+    if (scope.has(r.child_id)) {
+      await client.query('DELETE FROM relationship WHERE id = $1 AND tree_id = $2', [r.id, treeId]);
+    }
   }
 
-  // 4. Re-link: ancestor[0] → ancestor[1] → … → ancestor[n] → focal. ancestor[0]
-  //    is left parentless (the new root). Empty list = focal has no ancestors.
+  // 4. Re-link ancestor[0] -> ancestor[1] -> ... -> focalId.
   const order = [...desiredIds, focalId];
   for (let i = 0; i < order.length - 1; i++) {
     await client.query(
@@ -130,48 +188,65 @@ async function reconcileLineage(client, inputAncestors) {
       [treeId, order[i], order[i + 1]]
     );
   }
+
+  const afterGraph = await loadGraph(client, treeId);
+  const afterWalk = walkChain(afterGraph.persons, afterGraph.relationships, { focalPersonId: focalId });
+  const afterChain = afterWalk.chain.map((id) => afterWalk.byId[id]);
+
+  await recordLineageAudit(client, {
+    tree_id: treeId,
+    before_chain: beforeChain,
+    after_chain: afterChain,
+    resolved_by: adminId,
+  });
+
   return { focalId, ancestorIds: desiredIds };
 }
 
-// GET /api/lineage — the current ordered ancestor chain + focal (admin: full rows).
-router.get('/', requireAdmin, async (req, res) => {
+// GET /api/v/:slug/lineage
+router.get('/', requireVillageAdmin, async (req, res, next) => {
   try {
-    const { persons, relationships } = await loadGraph(pool);
-    const { chain, focalId, byId } = walkChain(persons, relationships, FOCAL_NAME);
+    const { persons, relationships } = await loadGraph(pool, req.tree.id);
+    const { chain, focalId, byId } = walkChain(persons, relationships, {
+      focalPersonId: req.tree.focal_person_id,
+    });
     const ancestors = chain.map((id) => byId[id]);
     const focal = focalId ? byId[focalId] : null;
-    res.json({
+    return res.json({
       ancestors,
       focal: focal ? { id: focal.id, name_en: focal.name_en, name_hi: focal.name_hi } : null,
     });
   } catch (err) {
     if (err.code === 'BAD_REQUEST') return res.status(400).json({ error: err.message });
-    console.error('GET /api/lineage error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
-// PUT /api/lineage — replace the whole ancestor chain (admin only).
-router.put('/', requireAdmin, async (req, res) => {
-  const input = req.body && req.body.ancestors;
-  const invalid = validateAncestors(input);
-  if (invalid) return res.status(400).json({ error: invalid });
+// PUT /api/v/:slug/lineage
+router.put('/', requireVillageAdmin, validateBody(lineagePutSchema), async (req, res, next) => {
   try {
-    await withTransaction((client) => reconcileLineage(client, input));
-    // Re-read so the client gets canonical ordered rows (post-reconcile).
-    const { persons, relationships } = await loadGraph(pool);
-    const { chain, focalId, byId } = walkChain(persons, relationships, FOCAL_NAME);
-    res.json({
+    await withTransaction((client) =>
+      reconcileLineage(client, req.tree.id, req.validatedBody.ancestors, {
+        focalPersonId: req.tree.focal_person_id,
+        adminId: req.admin.id,
+      })
+    );
+    const { persons, relationships } = await loadGraph(pool, req.tree.id);
+    const { chain, focalId, byId } = walkChain(persons, relationships, {
+      focalPersonId: req.tree.focal_person_id,
+    });
+    const focal = focalId ? byId[focalId] : null;
+    return res.json({
       ancestors: chain.map((id) => byId[id]),
-      focal: focalId ? { id: byId[focalId].id, name_en: byId[focalId].name_en, name_hi: byId[focalId].name_hi } : null,
+      focal: focal ? { id: focal.id, name_en: focal.name_en, name_hi: focal.name_hi } : null,
     });
   } catch (err) {
     if (err.code === 'BAD_REQUEST') return res.status(400).json({ error: err.message });
     if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
-    console.error('PUT /api/lineage error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
 module.exports = router;
 module.exports.walkChain = walkChain;
+module.exports.reconcileLineage = reconcileLineage;

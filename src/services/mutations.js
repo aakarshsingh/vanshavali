@@ -1,22 +1,25 @@
 const pool = require('../db/client');
+const { serializeTree, TREE_DIFF_ALLOWLIST } = require('../serializers/tree');
+const { recordApplied } = require('./changelog');
 
-// Person columns that callers may set. `id`/`x_pos`/`y_pos` are accepted too
-// (used when restoring a deleted person from a before-snapshot during revert).
-const PERSON_FIELDS = [
-  'name_en', 'name_hi', 'birth_year', 'death_year', 'spouse_en', 'spouse_hi',
-  'spouse_birth_year', 'spouse_death_year', 'spouse_gender', 'gender', 'notes',
-  'deceased', 'spouse_deceased', 'sequence',
-  // Phase 2.14+: admin-only per-card death-year force-hide flags. Non-admin
-  // writes are stripped upstream via pickPublicFields, so only admins set these.
-  'death_year_hidden', 'spouse_death_year_hidden',
-];
-const PERSON_CREATE_COLS = ['id', ...PERSON_FIELDS, 'x_pos', 'y_pos'];
+// Active person columns in 001_initial.sql (dormant hide flags removed).
+const PERSON_FIELDS = Object.freeze([
+  'name_en', 'name_hi', 'birth_year', 'death_year',
+  'spouse_en', 'spouse_hi', 'spouse_birth_year', 'spouse_death_year',
+  'spouse_gender', 'gender', 'notes', 'deceased', 'spouse_deceased', 'sequence',
+]);
+const PERSON_CREATE_COLS = Object.freeze(['id', ...PERSON_FIELDS, 'x_pos', 'y_pos']);
+const TREE_MUTABLE_FIELDS = TREE_DIFF_ALLOWLIST;
+const INVERSE_OP = Object.freeze({ create: 'delete', delete: 'create', update: 'update' });
 
-function notFound(entity, id) {
-  const err = new Error(`${entity}${id ? ' ' + id : ''} not found`);
-  err.code = 'NOT_FOUND';
+function makeError(code, status, message) {
+  const err = new Error(message);
+  err.code = code;
+  err.status = status;
   return err;
 }
+
+const notFound = (entity, id) => makeError('NOT_FOUND', 404, `${entity}${id ? ' ' + id : ''} not found`);
 
 async function fetchOne(client, sql, params) {
   const { rows } = await client.query(sql, params);
@@ -29,10 +32,21 @@ function coercePersonValue(field, value) {
   return value;
 }
 
-// Runs `fn(client)` inside a BEGIN/COMMIT, rolling back on any error.
-// The caller's fn owns all writes; the pooled client is released here.
-async function withTransaction(fn) {
-  const client = await pool.connect();
+function changedKeys(current, payload) {
+  const norm = (v) => (v === '' || v === null || v === undefined ? null : v);
+  const out = {};
+  for (const k of Object.keys(payload || {})) {
+    const incoming = k === 'name_en' && typeof payload[k] === 'string' ? payload[k].trim() : payload[k];
+    const a = norm(incoming);
+    const b = norm(current[k]);
+    if (a === null && b === null) continue;
+    if (a === null || b === null || String(a) !== String(b)) out[k] = payload[k];
+  }
+  return out;
+}
+
+async function withTransaction(fn, db = pool) {
+  const client = await db.connect();
   try {
     await client.query('BEGIN');
     const result = await fn(client);
@@ -46,139 +60,293 @@ async function withTransaction(fn) {
   }
 }
 
-async function resolveTreeId(client, payload) {
-  if (payload && payload.tree_id) return payload.tree_id;
-  const tree = await fetchOne(client, 'SELECT id FROM tree LIMIT 1', []);
-  if (!tree) throw new Error('No tree exists');
-  return tree.id;
+// Rejects self-loops and multi-hop cycles before inserting parent -> child.
+// Real PostgreSQL uses a recursive CTE (UNION deduplicates visited nodes);
+// pg-mem lacks WITH RECURSIVE, so it runs an equivalent visited-guarded walk.
+async function wouldCreateCycle(client, treeId, parentId, childId) {
+  if (!parentId || !childId) return false;
+  if (parentId === childId) return true;
+
+  if (client.isMockPool === true) {
+    const { rows } = await client.query('SELECT parent_id, child_id FROM relationship WHERE tree_id = $1', [treeId]);
+    const parentsOf = new Map();
+    for (const row of rows) {
+      if (!parentsOf.has(row.child_id)) parentsOf.set(row.child_id, []);
+      parentsOf.get(row.child_id).push(row.parent_id);
+    }
+    const visited = new Set([parentId]);
+    const stack = [parentId];
+    while (stack.length > 0) {
+      const curr = stack.pop();
+      for (const nextParent of parentsOf.get(curr) || []) {
+        if (nextParent === childId) return true;
+        if (!visited.has(nextParent)) { visited.add(nextParent); stack.push(nextParent); }
+      }
+    }
+    return false;
+  }
+
+  const { rows } = await client.query(
+    `WITH RECURSIVE ancestors(id) AS (
+       SELECT parent_id FROM relationship WHERE tree_id = $1 AND child_id = $2
+       UNION
+       SELECT r.parent_id FROM relationship r
+       INNER JOIN ancestors a ON r.child_id = a.id
+       WHERE r.tree_id = $1
+     )
+     SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = $3) AS creates_cycle`,
+    [treeId, parentId, childId]
+  );
+  return Boolean(rows[0] && rows[0].creates_cycle);
 }
 
-async function createPerson(client, payload) {
-  const tree_id = await resolveTreeId(client, payload);
-  if (!payload.name_en) throw new Error('name_en is required');
+function requireTreeId(treeId) {
+  if (!treeId) throw makeError('BAD_REQUEST', 400, 'tree_id is required');
+  return treeId;
+}
+
+async function createPerson(client, treeId, payload) {
+  const tid = requireTreeId(treeId);
+  if (!payload.name_en || !String(payload.name_en).trim()) {
+    throw makeError('BAD_REQUEST', 400, 'name_en is required');
+  }
+  if (payload.parent_id) {
+    const parent = await fetchOne(client, 'SELECT id FROM person WHERE id = $1 AND tree_id = $2', [payload.parent_id, tid]);
+    if (!parent) throw notFound('parent person', payload.parent_id);
+    if (payload.id && await wouldCreateCycle(client, tid, payload.parent_id, payload.id)) {
+      throw makeError('CYCLE_DETECTED', 400, 'Relationship would create a cycle');
+    }
+  }
 
   const cols = ['tree_id'];
-  const vals = [tree_id];
+  const vals = [tid];
   for (const f of PERSON_CREATE_COLS) {
-    if (payload[f] !== undefined) {
-      cols.push(f);
-      vals.push(coercePersonValue(f, payload[f]));
-    }
+    if (payload[f] !== undefined) { cols.push(f); vals.push(coercePersonValue(f, payload[f])); }
   }
   if (!cols.includes('gender')) { cols.push('gender'); vals.push('M'); }
 
   const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
-  const { rows } = await client.query(
-    `INSERT INTO person (${cols.join(', ')}) VALUES (${placeholders}) RETURNING *`,
-    vals
-  );
+  const { rows } = await client.query(`INSERT INTO person (${cols.join(', ')}) VALUES (${placeholders}) RETURNING *`, vals);
   const person = rows[0];
 
   let relationship = null;
   if (payload.parent_id) {
     const relCols = ['tree_id', 'parent_id', 'child_id'];
-    const relVals = [tree_id, payload.parent_id, person.id];
+    const relVals = [tid, payload.parent_id, person.id];
     if (payload.relationship_id) { relCols.unshift('id'); relVals.unshift(payload.relationship_id); }
-    const relPlaceholders = relVals.map((_, i) => `$${i + 1}`).join(', ');
-    const relResult = await client.query(
-      `INSERT INTO relationship (${relCols.join(', ')}) VALUES (${relPlaceholders}) RETURNING *`,
-      relVals
-    );
-    relationship = relResult.rows[0];
+    const relPh = relVals.map((_, i) => `$${i + 1}`).join(', ');
+    relationship = (await client.query(`INSERT INTO relationship (${relCols.join(', ')}) VALUES (${relPh}) RETURNING *`, relVals)).rows[0];
   }
   return { before: null, after: { person, relationship } };
 }
 
-async function updatePerson(client, target_id, payload) {
-  const before = await fetchOne(client, 'SELECT * FROM person WHERE id = $1', [target_id]);
-  if (!before) throw notFound('person', target_id);
+async function updatePerson(client, treeId, targetId, payload) {
+  const tid = requireTreeId(treeId);
+  const before = await fetchOne(client, 'SELECT * FROM person WHERE id = $1 AND tree_id = $2', [targetId, tid]);
+  if (!before) throw notFound('person', targetId);
 
-  // PARTIAL MERGE (invariant — Phase 2.17): only keys present in `payload` are
-  // written; omitted columns are left untouched. This is what lets an approved
-  // whitelisted public edit (name/spouse/gender) preserve admin-entered detail
-  // (death year, notes, hide flags). Never widen this to a full-row replace.
   const sets = [];
   const vals = [];
   let i = 1;
   for (const f of PERSON_FIELDS) {
-    if (payload[f] !== undefined) {
-      sets.push(`${f} = $${i++}`);
-      vals.push(coercePersonValue(f, payload[f]));
-    }
+    if (payload[f] !== undefined) { sets.push(`${f} = $${i++}`); vals.push(coercePersonValue(f, payload[f])); }
   }
   if (sets.length === 0) return { before, after: before };
-  vals.push(target_id);
+  vals.push(targetId, tid);
   const { rows } = await client.query(
-    `UPDATE person SET ${sets.join(', ')} WHERE id = $${i} RETURNING *`,
+    `UPDATE person SET ${sets.join(', ')} WHERE id = $${i} AND tree_id = $${i + 1} RETURNING *`,
     vals
   );
   return { before, after: rows[0] };
 }
 
-async function deletePerson(client, target_id) {
-  const person = await fetchOne(client, 'SELECT * FROM person WHERE id = $1', [target_id]);
-  if (!person) throw notFound('person', target_id);
+async function deletePerson(client, treeId, targetId) {
+  const tid = requireTreeId(treeId);
+  const person = await fetchOne(client, 'SELECT * FROM person WHERE id = $1 AND tree_id = $2', [targetId, tid]);
+  if (!person) throw notFound('person', targetId);
   const rels = await client.query(
-    'SELECT * FROM relationship WHERE parent_id = $1 OR child_id = $1',
-    [target_id]
+    'SELECT * FROM relationship WHERE tree_id = $1 AND (parent_id = $2 OR child_id = $2)',
+    [tid, targetId]
   );
-  await client.query('DELETE FROM person WHERE id = $1', [target_id]);
+  await client.query('DELETE FROM person WHERE id = $1 AND tree_id = $2', [targetId, tid]);
   return { before: { person, relationships: rels.rows }, after: null };
 }
 
-async function createRelationship(client, payload) {
-  let tree_id = payload.tree_id;
-  if (!tree_id) {
-    const parent = await fetchOne(client, 'SELECT tree_id FROM person WHERE id = $1', [payload.parent_id]);
-    if (!parent) throw notFound('parent person', payload.parent_id);
-    tree_id = parent.tree_id;
+async function createRelationship(client, treeId, payload) {
+  const tid = requireTreeId(treeId);
+  const parent = await fetchOne(client, 'SELECT id FROM person WHERE id = $1 AND tree_id = $2', [payload.parent_id, tid]);
+  if (!parent) throw notFound('parent person', payload.parent_id);
+  const child = await fetchOne(client, 'SELECT id FROM person WHERE id = $1 AND tree_id = $2', [payload.child_id, tid]);
+  if (!child) throw notFound('child person', payload.child_id);
+  if (await wouldCreateCycle(client, tid, payload.parent_id, payload.child_id)) {
+    throw makeError('CYCLE_DETECTED', 400, 'Relationship would create a cycle');
   }
+
   const cols = ['tree_id', 'parent_id', 'child_id'];
-  const vals = [tree_id, payload.parent_id, payload.child_id];
+  const vals = [tid, payload.parent_id, payload.child_id];
   if (payload.id) { cols.unshift('id'); vals.unshift(payload.id); }
-  const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
-  const { rows } = await client.query(
-    `INSERT INTO relationship (${cols.join(', ')}) VALUES (${placeholders}) RETURNING *`,
-    vals
-  );
+  const ph = vals.map((_, i) => `$${i + 1}`).join(', ');
+  const { rows } = await client.query(`INSERT INTO relationship (${cols.join(', ')}) VALUES (${ph}) RETURNING *`, vals);
   return { before: null, after: { relationship: rows[0] } };
 }
 
-async function deleteRelationship(client, target_id) {
-  const rel = await fetchOne(client, 'SELECT * FROM relationship WHERE id = $1', [target_id]);
-  if (!rel) throw notFound('relationship', target_id);
-  await client.query('DELETE FROM relationship WHERE id = $1', [target_id]);
+async function deleteRelationship(client, treeId, targetId) {
+  const tid = requireTreeId(treeId);
+  const rel = await fetchOne(client, 'SELECT * FROM relationship WHERE id = $1 AND tree_id = $2', [targetId, tid]);
+  if (!rel) throw notFound('relationship', targetId);
+  await client.query('DELETE FROM relationship WHERE id = $1 AND tree_id = $2', [targetId, tid]);
   return { before: { relationship: rel }, after: null };
 }
 
-async function updateTree(client, payload) {
-  const before = await fetchOne(client, 'SELECT * FROM tree LIMIT 1', []);
-  if (!before) throw notFound('tree');
-  const { rows } = await client.query(
-    `UPDATE tree SET
-       title_en = COALESCE($1, title_en),
-       title_hi = COALESCE($2, title_hi),
-       updated_at = now()
-     WHERE id = $3 RETURNING *`,
-    [payload.title_en ?? null, payload.title_hi ?? null, before.id]
-  );
-  return { before, after: rows[0] };
-}
+async function updateTree(client, treeId, payload) {
+  const tid = requireTreeId(treeId);
+  const beforeRow = await fetchOne(client, 'SELECT * FROM tree WHERE id = $1', [tid]);
+  if (!beforeRow) throw notFound('tree', tid);
 
-// The single live writer. `client` owns the transaction (see withTransaction).
-// Returns `{ before, after }` snapshots for the changelog / revert source.
-async function applyChange(client, { op_type, entity, target_id, payload = {} }) {
-  if (entity === 'person') {
-    if (op_type === 'create') return createPerson(client, payload);
-    if (op_type === 'update') return updatePerson(client, target_id, payload);
-    if (op_type === 'delete') return deletePerson(client, target_id);
-  } else if (entity === 'relationship') {
-    if (op_type === 'create') return createRelationship(client, payload);
-    if (op_type === 'delete') return deleteRelationship(client, target_id);
-  } else if (entity === 'tree') {
-    if (op_type === 'update') return updateTree(client, payload);
+  const sets = [];
+  const vals = [];
+  let i = 1;
+  for (const field of TREE_MUTABLE_FIELDS) {
+    if (payload[field] !== undefined) {
+      sets.push(`${field} = $${i++}`);
+      vals.push(payload[field] === '' ? null : payload[field]);
+    }
   }
-  throw new Error(`Unsupported change: ${entity}/${op_type}`);
+  if (sets.length === 0) {
+    const clean = serializeTree(beforeRow, { isAdmin: true });
+    return { before: clean, after: clean };
+  }
+  sets.push('updated_at = now()');
+  vals.push(tid);
+  const { rows } = await client.query(`UPDATE tree SET ${sets.join(', ')} WHERE id = $${i} RETURNING *`, vals);
+  return { before: serializeTree(beforeRow, { isAdmin: true }), after: serializeTree(rows[0], { isAdmin: true }) };
 }
 
-module.exports = { applyChange, withTransaction, PERSON_FIELDS };
+async function applyChange(client, { treeId, tree_id, op_type, entity, target_id, payload = {} }) {
+  const tid = requireTreeId(treeId || tree_id || (payload && payload.tree_id));
+  if (entity === 'person') {
+    if (op_type === 'create') return createPerson(client, tid, payload);
+    if (op_type === 'update') return updatePerson(client, tid, target_id, payload);
+    if (op_type === 'delete') return deletePerson(client, tid, target_id);
+  } else if (entity === 'relationship') {
+    if (op_type === 'create') return createRelationship(client, tid, payload);
+    if (op_type === 'delete') return deleteRelationship(client, tid, target_id);
+  } else if (entity === 'tree' && op_type === 'update') {
+    return updateTree(client, tid, payload);
+  }
+  throw makeError('BAD_REQUEST', 400, `Unsupported change: ${entity}/${op_type}`);
+}
+
+function computeFieldInverseDiff(before, after, allowedFields) {
+  const inverse = {};
+  const prev = before || {};
+  const next = after || {};
+  for (const field of allowedFields) {
+    if (prev[field] !== next[field]) inverse[field] = prev[field] === undefined ? null : prev[field];
+  }
+  return inverse;
+}
+
+async function approveChangeRequest(client, { treeId, changeId, adminId, editedPayload }) {
+  const tid = requireTreeId(treeId);
+  const cr = await fetchOne(client, 'SELECT * FROM change_request WHERE id = $1 AND tree_id = $2 FOR UPDATE', [changeId, tid]);
+  if (!cr) throw notFound('change', changeId);
+  if (cr.status !== 'pending') throw makeError('CONFLICT', 409, 'Change request is not pending');
+
+  const payload = editedPayload !== undefined ? editedPayload : (cr.payload || {});
+  const result = await applyChange(client, { treeId: tid, op_type: cr.op_type, entity: cr.entity, target_id: cr.target_id, payload });
+
+  await client.query(
+    `UPDATE change_request
+        SET status = 'applied', payload = $1, before_snapshot = $2, after_snapshot = $3,
+            resolved_by = $4, resolved_at = now()
+      WHERE id = $5 AND tree_id = $6`,
+    [JSON.stringify(payload ?? null), JSON.stringify(result.before ?? null), JSON.stringify(result.after ?? null), adminId || null, changeId, tid]
+  );
+  return { id: changeId, status: 'applied', before: result.before, after: result.after };
+}
+
+async function restoreRelationshipIfSafe(client, treeId, rel) {
+  const parent = await fetchOne(client, 'SELECT id FROM person WHERE id = $1 AND tree_id = $2', [rel.parent_id, treeId]);
+  const child = await fetchOne(client, 'SELECT id FROM person WHERE id = $1 AND tree_id = $2', [rel.child_id, treeId]);
+  if (!parent || !child) return { restored: false, reason: 'missing_endpoint' };
+  if (await wouldCreateCycle(client, treeId, rel.parent_id, rel.child_id)) return { restored: false, reason: 'cycle' };
+  const existing = await fetchOne(
+    client,
+    'SELECT id FROM relationship WHERE tree_id = $1 AND parent_id = $2 AND child_id = $3',
+    [treeId, rel.parent_id, rel.child_id]
+  );
+  if (existing) return { restored: false, reason: 'already_exists' };
+  const res = await createRelationship(client, treeId, { id: rel.id, parent_id: rel.parent_id, child_id: rel.child_id });
+  return { restored: true, relationship: res.after.relationship };
+}
+
+async function revertChangeRequest(client, { treeId, changeId, adminId }) {
+  const tid = requireTreeId(treeId);
+  const cr = await fetchOne(client, 'SELECT * FROM change_request WHERE id = $1 AND tree_id = $2 FOR UPDATE', [changeId, tid]);
+  if (!cr) throw notFound('change', changeId);
+  if (cr.status !== 'applied') throw makeError('CONFLICT', 409, 'Only applied changes can be reverted');
+
+  const before = cr.before_snapshot || {};
+  const after = cr.after_snapshot || {};
+  const skippedRelationships = [];
+  let auditBefore = after;
+  let auditAfter = before;
+
+  if (cr.op_type === 'create') {
+    const target = cr.entity === 'person' ? (after.person && after.person.id) : (after.relationship && after.relationship.id);
+    if (target) {
+      const r = await applyChange(client, { treeId: tid, op_type: 'delete', entity: cr.entity, target_id: target });
+      auditBefore = r.before;
+      auditAfter = null;
+    }
+  } else if (cr.op_type === 'update') {
+    const allowed = cr.entity === 'tree' ? TREE_MUTABLE_FIELDS : PERSON_FIELDS;
+    const inversePayload = computeFieldInverseDiff(before, after, allowed);
+    const r = await applyChange(client, { treeId: tid, op_type: 'update', entity: cr.entity, target_id: cr.target_id, payload: inversePayload });
+    auditBefore = r.before;
+    auditAfter = r.after;
+  } else if (cr.op_type === 'delete') {
+    if (cr.entity === 'person' && before.person) {
+      const restored = await applyChange(client, { treeId: tid, op_type: 'create', entity: 'person', payload: { ...before.person, parent_id: undefined } });
+      const restoredRels = [];
+      for (const rel of before.relationships || []) {
+        const outcome = await restoreRelationshipIfSafe(client, tid, rel);
+        if (outcome.restored) restoredRels.push(outcome.relationship);
+        else skippedRelationships.push({ id: rel.id, reason: outcome.reason });
+      }
+      auditBefore = null;
+      auditAfter = { person: restored.after.person, relationships: restoredRels };
+    } else if (cr.entity === 'relationship' && before.relationship) {
+      const outcome = await restoreRelationshipIfSafe(client, tid, before.relationship);
+      if (!outcome.restored) skippedRelationships.push({ id: before.relationship.id, reason: outcome.reason });
+      auditBefore = null;
+      auditAfter = outcome.restored ? { relationship: outcome.relationship } : null;
+    }
+  }
+
+  await client.query(`UPDATE change_request SET status = 'reverted', resolved_by = $1, resolved_at = now() WHERE id = $2 AND tree_id = $3`, [adminId || null, changeId, tid]);
+  await recordApplied(client, {
+    tree_id: tid,
+    op_type: INVERSE_OP[cr.op_type] || 'update',
+    entity: cr.entity,
+    target_id: cr.target_id,
+    payload: { reverted_change_id: changeId },
+    before_snapshot: auditBefore,
+    after_snapshot: auditAfter,
+    resolved_by: adminId || null,
+  });
+  return { id: changeId, status: 'reverted', skippedRelationships };
+}
+
+module.exports = {
+  applyChange,
+  withTransaction,
+  changedKeys,
+  wouldCreateCycle,
+  computeFieldInverseDiff,
+  approveChangeRequest,
+  revertChangeRequest,
+  PERSON_FIELDS,
+  TREE_MUTABLE_FIELDS,
+};

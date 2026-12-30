@@ -1,62 +1,110 @@
 const express = require('express');
-const router = express.Router();
-const pool = require('../db/client');
-const { requireAdmin } = require('../middleware/auth');
+const router = express.Router({ mergeParams: true });
+const { requireVillageAdmin } = require('../middleware/auth');
+const { isVillageAdminUser, requireViewAccess } = require('../middleware/passcode');
+const { getPasscodePolicy, updatePasscodePolicy } = require('../services/passcode');
+const { withTransaction } = require('../services/mutations');
+const { recordSettingsAudit } = require('../services/changelog');
+const { serializeTree, SETTINGS_DIFF_ALLOWLIST } = require('../serializers/tree');
+const {
+  settingsUpdateSchema,
+  passcodeUpdateSchema,
+  validateBody,
+} = require('../validation/schemas');
 
-// Settings that live on the single tree row and are read/written here.
-// `show_birth_year` (single global reveal) was retired in Pivot R5 (2.22A) in
-// favour of the two life-status toggles below.
-const BOOLEAN_SETTINGS = ['moderation_enabled', 'show_years_deceased', 'show_birth_year_living'];
-
-// Shape the public settings payload from a tree row (coerce to real booleans).
-function settingsPayload(row = {}) {
-  return {
-    moderation_enabled: row.moderation_enabled === true,
-    show_years_deceased: row.show_years_deceased === true,
-    show_birth_year_living: row.show_birth_year_living === true,
-  };
-}
-
-// Public: read the visibility/behaviour flags. `moderation_enabled` drives the
-// client's queue-vs-direct path; the two `show_*` flags gate public year display.
-router.get('/', async (req, res) => {
+// GET /api/v/:slug/settings
+router.get('/', requireViewAccess, async (req, res, next) => {
   try {
-    const { rows } = await pool.query(
-      'SELECT moderation_enabled, show_years_deceased, show_birth_year_living FROM tree LIMIT 1'
-    );
-    res.json(settingsPayload(rows[0] || {}));
+    const isAdmin = await isVillageAdminUser(req);
+    const base = serializeTree(req.tree, { isAdmin });
+    if (!isAdmin) {
+      return res.json(base);
+    }
+    const policy = await getPasscodePolicy(req.tree.id);
+    return res.json({
+      ...base,
+      passcode: {
+        has_passcode: policy.hasPasscode,
+        require_for_view: policy.requireForView,
+        require_for_edit: policy.requireForEdit,
+        passcode_version: policy.version,
+      },
+    });
   } catch (err) {
-    console.error('GET /api/settings error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
-// Admin: toggle moderation and/or either year-visibility flag on the single tree
-// row. Accepts any subset; each must be a real boolean when present.
-router.patch('/', requireAdmin, async (req, res) => {
+// PATCH /api/v/:slug/settings (village admin)
+router.patch('/', requireVillageAdmin, validateBody(settingsUpdateSchema), async (req, res, next) => {
+  const tree = req.tree;
+  const body = req.validatedBody;
   const updates = {};
-  for (const field of BOOLEAN_SETTINGS) {
-    const val = req.body[field];
-    if (val !== undefined) {
-      if (typeof val !== 'boolean') return res.status(400).json({ error: `${field} must be a boolean` });
-      updates[field] = val;
-    }
+  for (const field of SETTINGS_DIFF_ALLOWLIST) {
+    if (body[field] !== undefined) updates[field] = body[field];
   }
-  const cols = Object.keys(updates); // fixed whitelist — safe to interpolate
-  if (cols.length === 0) return res.status(400).json({ error: 'no settings to update' });
+  const cols = Object.keys(updates);
+  if (cols.length === 0) return res.status(400).json({ error: 'No settings to update' });
+
   try {
-    const sets = cols.map((c, i) => `${c} = $${i + 1}`).join(', ');
-    const { rows } = await pool.query(
-      `UPDATE tree SET ${sets}, updated_at = now()
-       WHERE id = (SELECT id FROM tree LIMIT 1)
-       RETURNING moderation_enabled, show_years_deceased, show_birth_year_living`,
-      cols.map((c) => updates[c])
-    );
-    if (!rows[0]) return res.status(404).json({ error: 'No tree found' });
-    res.json(settingsPayload(rows[0]));
+    const updatedRow = await withTransaction(async (client) => {
+      if (updates.focal_person_id) {
+        const exists = await client.query(
+          'SELECT id FROM person WHERE id = $1 AND tree_id = $2',
+          [updates.focal_person_id, tree.id]
+        );
+        if (!exists.rows[0]) {
+          const err = new Error('Focal person not found in this village');
+          err.status = 400;
+          err.code = 'BAD_FOCAL';
+          throw err;
+        }
+      }
+
+      const beforeRes = await client.query('SELECT * FROM tree WHERE id = $1 FOR UPDATE', [tree.id]);
+      const beforeRow = beforeRes.rows[0];
+      if (!beforeRow) {
+        const err = new Error('Village not found');
+        err.status = 404;
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+
+      const sets = cols.map((c, idx) => `${c} = $${idx + 1}`).join(', ');
+      const vals = cols.map((c) => updates[c]);
+      vals.push(tree.id);
+      const { rows } = await client.query(
+        `UPDATE tree SET ${sets}, updated_at = now() WHERE id = $${vals.length} RETURNING *`,
+        vals
+      );
+      const afterRow = rows[0];
+      await recordSettingsAudit(client, {
+        tree_id: tree.id,
+        before_settings: beforeRow,
+        after_settings: afterRow,
+        resolved_by: req.admin.id,
+      });
+      return afterRow;
+    });
+
+    return res.json(serializeTree(updatedRow, { isAdmin: true }));
   } catch (err) {
-    console.error('PATCH /api/settings error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    if (err.code === 'BAD_FOCAL') return res.status(400).json({ error: err.message });
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
+    return next(err);
+  }
+});
+
+// PUT /api/v/:slug/settings/passcode (village admin)
+router.put('/passcode', requireVillageAdmin, validateBody(passcodeUpdateSchema), async (req, res, next) => {
+  try {
+    const passcode = await updatePasscodePolicy(req.tree.id, req.validatedBody);
+    return res.json({ passcode });
+  } catch (err) {
+    if (err.code === 'PASSCODE_POLICY_ERROR') {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+    return next(err);
   }
 });
 

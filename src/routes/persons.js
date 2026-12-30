@@ -1,182 +1,360 @@
 const express = require('express');
-const router = express.Router();
+const router = express.Router({ mergeParams: true });
 const pool = require('../db/client');
-const { requireName, requireValidYear, requireUUID, requireGender, requireValidSequence, requireBoolean } = require('../middleware/validate');
-const { applyChange, withTransaction, PERSON_FIELDS } = require('../services/mutations');
+const {
+  applyChange,
+  withTransaction,
+  changedKeys,
+  wouldCreateCycle,
+  PERSON_FIELDS,
+} = require('../services/mutations');
 const { recordPending, recordApplied } = require('../services/changelog');
 const { serializePerson } = require('../serializers/person');
-const { pickPublicFields } = require('../lib/public-fields');
+const {
+  pickPublicFields,
+  assertPublicPersonWriteAllowed,
+} = require('../lib/public-fields');
+const {
+  isVillageAdminUser,
+  requireEditAccess,
+} = require('../middleware/passcode');
+const { mutationLimiter, pendingQueueGuard } = require('../middleware/rate-limit');
+const {
+  uuidSchema,
+  clientTokenSchema,
+  personCreateSchema,
+  personUpdateSchema,
+  validateBody,
+} = require('../validation/schemas');
 
-// Single read of the (single) tree's gate flags: moderation + the two life-status
-// year-visibility toggles. One query keeps the moderation check and the response
-// serializer in sync. `yearOpts` is spread straight into serializePerson.
-async function treeFlags() {
-  const { rows } = await pool.query(
-    'SELECT moderation_enabled, show_years_deceased, show_birth_year_living FROM tree LIMIT 1'
-  );
-  const row = rows[0] || {};
+function resolveClientToken(req, bodyToken) {
+  const headerVal = req.get('x-client-token');
+  if (headerVal !== undefined && headerVal !== '') {
+    const parsed = clientTokenSchema.safeParse(headerVal);
+    if (!parsed.success) return { error: 'Invalid X-Client-Token header' };
+    return { token: parsed.data };
+  }
+  return { token: bodyToken || null };
+}
+
+function treeYearOpts(tree) {
   return {
-    moderation: row.moderation_enabled === true,
-    yearOpts: {
-      showYearsDeceased: row.show_years_deceased === true,
-      showBirthYearLiving: row.show_birth_year_living === true,
-    },
+    showYearsDeceased: tree.show_years_deceased === true,
+    showBirthYearLiving: tree.show_birth_year_living === true,
   };
 }
 
-// Build the writable payload for a person request. Non-admins are reduced to the
-// public whitelist; parent_id is structural (not a protected detail field) so it
-// survives for add-child. Admins keep the full field set (incl. the hide flags).
-function personPayload(req, { withParent, allowDeceasedYears }) {
-  const incoming = req.admin ? req.body : pickPublicFields(req.body, { allowDeceasedYears });
-  if (!req.admin && withParent && req.body.parent_id !== undefined) {
-    incoming.parent_id = req.body.parent_id;
+function buildPersonPayload(body, { isAdmin, withParent, yearOpts, existingPerson, isCreate }) {
+  const incoming = isAdmin
+    ? body
+    : pickPublicFields(body, {
+        allowDeceasedYears: yearOpts.showYearsDeceased,
+        allowLivingBirthYear: yearOpts.showBirthYearLiving,
+        existingPerson,
+        isCreate,
+      });
+  if (!isAdmin && withParent && body.parent_id !== undefined) {
+    incoming.parent_id = body.parent_id;
   }
   const fields = withParent ? [...PERSON_FIELDS, 'parent_id'] : PERSON_FIELDS;
   const payload = {};
-  for (const f of fields) {
-    if (incoming[f] !== undefined) payload[f] = incoming[f];
+  for (const field of fields) {
+    if (incoming[field] !== undefined) payload[field] = incoming[field];
   }
   return payload;
 }
 
-// No-op guard (Phase 2.24): return only the payload keys whose value actually
-// differs from the current record. '' is normalised to null (matches
-// coercePersonValue's write behaviour) and values compare as strings so a DB
-// integer (1950) equals form text ("1950"). An empty result means "nothing
-// changed" — the caller skips the UPDATE, the queue insert, and the history row.
-function changedKeys(current, payload) {
-  const norm = (v) => (v === '' || v === null || v === undefined ? null : v);
-  const out = {};
-  for (const k of Object.keys(payload)) {
-    let incoming = payload[k];
-    if (k === 'name_en' && typeof incoming === 'string') incoming = incoming.trim();
-    const a = norm(incoming);
-    const b = norm(current[k]);
-    if (a === null && b === null) continue;
-    if (a === null || b === null || String(a) !== String(b)) out[k] = payload[k];
+async function applyAdminReparent(client, treeId, personId, newParentId) {
+  const currentRelRes = await client.query(
+    'SELECT id, parent_id FROM relationship WHERE tree_id = $1 AND child_id = $2',
+    [treeId, personId]
+  );
+  const currentParentId = currentRelRes.rows[0] ? currentRelRes.rows[0].parent_id : null;
+  if (currentParentId === (newParentId || null)) return false;
+
+  if (newParentId) {
+    const parentRes = await client.query(
+      'SELECT id FROM person WHERE id = $1 AND tree_id = $2',
+      [newParentId, treeId]
+    );
+    if (!parentRes.rows[0]) {
+      const err = new Error('Parent person not found');
+      err.code = 'NOT_FOUND';
+      err.status = 404;
+      throw err;
+    }
+    if (await wouldCreateCycle(client, treeId, newParentId, personId)) {
+      const err = new Error('Relationship would create a cycle');
+      err.code = 'CYCLE_DETECTED';
+      err.status = 400;
+      throw err;
+    }
   }
-  return out;
+
+  for (const rel of currentRelRes.rows) {
+    await client.query('DELETE FROM relationship WHERE id = $1 AND tree_id = $2', [rel.id, treeId]);
+  }
+  if (newParentId) {
+    await client.query(
+      'INSERT INTO relationship (tree_id, parent_id, child_id) VALUES ($1, $2, $3)',
+      [treeId, newParentId, personId]
+    );
+  }
+  return true;
 }
 
+// POST /api/v/:slug/persons
 router.post(
   '/',
-  requireName,
-  requireValidYear('birth_year'),
-  requireValidYear('death_year'),
-  requireValidYear('spouse_birth_year'),
-  requireValidYear('spouse_death_year'),
-  requireGender('spouse_gender'),
-  requireValidSequence('sequence'),
-  requireBoolean('death_year_hidden'),
-  requireBoolean('spouse_death_year_hidden'),
-  async (req, res) => {
+  mutationLimiter,
+  requireEditAccess,
+  pendingQueueGuard(),
+  validateBody(personCreateSchema),
+  async (req, res, next) => {
+    const tree = req.tree;
+    const body = req.validatedBody;
+    const yearOpts = treeYearOpts(tree);
+    const tokenRes = resolveClientToken(req, body.client_token);
+    if (tokenRes.error) return res.status(400).json({ error: tokenRes.error });
+
     try {
-      const { moderation, yearOpts } = await treeFlags();
-      const payload = personPayload(req, { withParent: true, allowDeceasedYears: yearOpts.showYearsDeceased });
-      if (moderation && !req.admin) {
-        const tree = await pool.query('SELECT id FROM tree LIMIT 1');
+      const isAdmin = await isVillageAdminUser(req);
+      const payload = buildPersonPayload(body, {
+        isAdmin,
+        withParent: true,
+        yearOpts,
+        isCreate: true,
+      });
+
+      if (tree.moderation_enabled === true && !isAdmin) {
         const cr = await recordPending(null, {
-          tree_id: tree.rows[0] ? tree.rows[0].id : null,
-          op_type: 'create', entity: 'person', payload,
-          client_token: req.body.client_token, submitter_note: req.body.submitter_note,
+          tree_id: tree.id,
+          op_type: 'create',
+          entity: 'person',
+          payload,
+          client_token: tokenRes.token,
+          submitter_note: body.submitter_note,
         });
         return res.status(202).json({ status: 'pending', id: cr.id });
       }
+
       const result = await withTransaction(async (client) => {
-        const r = await applyChange(client, { op_type: 'create', entity: 'person', payload });
+        const r = await applyChange(client, {
+          treeId: tree.id,
+          op_type: 'create',
+          entity: 'person',
+          payload,
+        });
         await recordApplied(client, {
-          tree_id: r.after.person.tree_id, op_type: 'create', entity: 'person',
-          target_id: r.after.person.id, payload, after_snapshot: r.after,
-          resolved_by: req.admin ? req.admin.id : null,
+          tree_id: tree.id,
+          op_type: 'create',
+          entity: 'person',
+          target_id: r.after.person.id,
+          payload,
+          after_snapshot: r.after,
+          resolved_by: isAdmin ? req.admin.id : null,
         });
         return r;
       });
-      res.status(201).json(serializePerson(result.after.person, { isAdmin: !!req.admin, ...yearOpts }));
+      return res.status(201).json(serializePerson(result.after.person, { isAdmin, ...yearOpts }));
     } catch (err) {
-      if (err.message === 'No tree exists') return res.status(400).json({ error: 'No tree exists yet' });
-      console.error('POST /api/persons error:', err.message);
-      res.status(500).json({ error: 'Internal server error' });
+      if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
+      if (err.code === 'CYCLE_DETECTED' || err.code === 'BAD_REQUEST') {
+        return res.status(400).json({ error: err.message });
+      }
+      return next(err);
     }
   }
 );
 
+// PATCH /api/v/:slug/persons/:id
 router.patch(
   '/:id',
-  requireUUID('id'),
-  requireValidYear('birth_year'),
-  requireValidYear('death_year'),
-  requireValidYear('spouse_birth_year'),
-  requireValidYear('spouse_death_year'),
-  requireGender('spouse_gender'),
-  requireValidSequence('sequence'),
-  requireBoolean('death_year_hidden'),
-  requireBoolean('spouse_death_year_hidden'),
-  async (req, res) => {
-    const { id } = req.params;
+  mutationLimiter,
+  requireEditAccess,
+  pendingQueueGuard(),
+  validateBody(personUpdateSchema),
+  async (req, res, next) => {
+    const idParsed = uuidSchema.safeParse(req.params.id);
+    if (!idParsed.success) return res.status(400).json({ error: 'Invalid person id' });
+    const id = idParsed.data;
+    const tree = req.tree;
+    const body = req.validatedBody;
+    const yearOpts = treeYearOpts(tree);
+    const tokenRes = resolveClientToken(req, body.client_token);
+    if (tokenRes.error) return res.status(400).json({ error: tokenRes.error });
+
     try {
-      const { moderation, yearOpts } = await treeFlags();
-      const payload = personPayload(req, { withParent: false, allowDeceasedYears: yearOpts.showYearsDeceased });
-      if (Object.keys(payload).length === 0) return res.status(400).json({ error: 'No fields to update' });
-      // No-op guard: fetch the current record and drop unchanged keys. An empty
-      // diff is returned unchanged with no queue insert, UPDATE, or history row.
-      const cur = await pool.query('SELECT * FROM person WHERE id = $1', [id]);
-      const current = cur.rows[0];
-      if (!current) return res.status(404).json({ error: 'Person not found' });
-      const changed = changedKeys(current, payload);
-      if (Object.keys(changed).length === 0) {
-        return res.json(serializePerson(current, { isAdmin: !!req.admin, ...yearOpts }));
-      }
-      if (moderation && !req.admin) {
+      const isAdmin = await isVillageAdminUser(req);
+
+      if (tree.moderation_enabled === true && !isAdmin) {
+        const curRes = await pool.query(
+          'SELECT * FROM person WHERE id = $1 AND tree_id = $2',
+          [id, tree.id]
+        );
+        const current = curRes.rows[0];
+        if (!current) return res.status(404).json({ error: 'Person not found' });
+
+        assertPublicPersonWriteAllowed(body, current);
+        const payload = buildPersonPayload(body, {
+          isAdmin: false,
+          withParent: true,
+          yearOpts,
+          existingPerson: current,
+          isCreate: false,
+        });
+        if (Object.keys(payload).length === 0) {
+          return res.status(400).json({ error: 'No fields to update' });
+        }
+        const { parent_id: proposedParent, ...fieldPayload } = payload;
+        const changed = changedKeys(current, fieldPayload);
+        if (proposedParent !== undefined) changed.parent_id = proposedParent;
+        if (Object.keys(changed).length === 0) {
+          return res.json(serializePerson(current, { isAdmin: false, ...yearOpts }));
+        }
+
         const cr = await recordPending(null, {
-          op_type: 'update', entity: 'person', target_id: id, payload: changed,
-          client_token: req.body.client_token, submitter_note: req.body.submitter_note,
+          tree_id: tree.id,
+          op_type: 'update',
+          entity: 'person',
+          target_id: id,
+          payload: changed,
+          client_token: tokenRes.token,
+          submitter_note: body.submitter_note,
         });
         return res.status(202).json({ status: 'pending', id: cr.id });
       }
-      const result = await withTransaction(async (client) => {
-        const r = await applyChange(client, { op_type: 'update', entity: 'person', target_id: id, payload: changed });
-        await recordApplied(client, {
-          tree_id: r.after.tree_id, op_type: 'update', entity: 'person', target_id: id,
-          payload: changed, before_snapshot: r.before, after_snapshot: r.after,
-          resolved_by: req.admin ? req.admin.id : null,
+
+      // Direct write path (admin or unmoderated): compute no-op diff inside transaction.
+      const outcome = await withTransaction(async (client) => {
+        const curRes = await client.query(
+          'SELECT * FROM person WHERE id = $1 AND tree_id = $2 FOR UPDATE',
+          [id, tree.id]
+        );
+        const current = curRes.rows[0];
+        if (!current) {
+          const err = new Error('Person not found');
+          err.code = 'NOT_FOUND';
+          err.status = 404;
+          throw err;
+        }
+        if (!isAdmin) assertPublicPersonWriteAllowed(body, current);
+
+        const payload = buildPersonPayload(body, {
+          isAdmin,
+          withParent: false,
+          yearOpts,
+          existingPerson: current,
+          isCreate: false,
         });
-        return r;
+        const hasParentChangeReq = isAdmin && body.parent_id !== undefined;
+        if (Object.keys(payload).length === 0 && !hasParentChangeReq) {
+          const err = new Error('No fields to update');
+          err.code = 'BAD_REQUEST';
+          err.status = 400;
+          throw err;
+        }
+
+        const changed = changedKeys(current, payload);
+        let reparented = false;
+        if (hasParentChangeReq) {
+          reparented = await applyAdminReparent(client, tree.id, id, body.parent_id);
+        }
+
+        if (Object.keys(changed).length === 0) {
+          return { person: current, reparented };
+        }
+
+        const r = await applyChange(client, {
+          treeId: tree.id,
+          op_type: 'update',
+          entity: 'person',
+          target_id: id,
+          payload: changed,
+        });
+        await recordApplied(client, {
+          tree_id: tree.id,
+          op_type: 'update',
+          entity: 'person',
+          target_id: id,
+          payload: changed,
+          before_snapshot: r.before,
+          after_snapshot: r.after,
+          resolved_by: isAdmin ? req.admin.id : null,
+        });
+        return { person: r.after, reparented };
       });
-      res.json(serializePerson(result.after, { isAdmin: !!req.admin, ...yearOpts }));
+
+      return res.json(serializePerson(outcome.person, { isAdmin, ...yearOpts }));
     } catch (err) {
-      if (err.code === 'NOT_FOUND') return res.status(404).json({ error: 'Person not found' });
-      console.error('PATCH /api/persons/:id error:', err.message);
-      res.status(500).json({ error: 'Internal server error' });
+      if (err.code === 'FORBIDDEN_FIELD') return res.status(403).json({ error: err.message });
+      if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
+      if (err.code === 'CYCLE_DETECTED' || err.code === 'BAD_REQUEST') {
+        return res.status(400).json({ error: err.message });
+      }
+      return next(err);
     }
   }
 );
 
-router.delete('/:id', requireUUID('id'), async (req, res) => {
-  const { id } = req.params;
-  try {
-    const { moderation } = await treeFlags();
-    if (moderation && !req.admin) {
-      const cr = await recordPending(null, {
-        op_type: 'delete', entity: 'person', target_id: id,
-        client_token: req.body.client_token, submitter_note: req.body.submitter_note,
+// DELETE /api/v/:slug/persons/:id
+router.delete(
+  '/:id',
+  mutationLimiter,
+  requireEditAccess,
+  pendingQueueGuard(),
+  async (req, res, next) => {
+    const idParsed = uuidSchema.safeParse(req.params.id);
+    if (!idParsed.success) return res.status(400).json({ error: 'Invalid person id' });
+    const id = idParsed.data;
+    const tree = req.tree;
+    const tokenRes = resolveClientToken(req, req.body && req.body.client_token);
+    if (tokenRes.error) return res.status(400).json({ error: tokenRes.error });
+
+    try {
+      const isAdmin = await isVillageAdminUser(req);
+      if (tree.moderation_enabled === true && !isAdmin) {
+        const exists = await pool.query(
+          'SELECT id FROM person WHERE id = $1 AND tree_id = $2',
+          [id, tree.id]
+        );
+        if (!exists.rows[0]) return res.status(404).json({ error: 'Person not found' });
+        const cr = await recordPending(null, {
+          tree_id: tree.id,
+          op_type: 'delete',
+          entity: 'person',
+          target_id: id,
+          client_token: tokenRes.token,
+          submitter_note: req.body && typeof req.body.submitter_note === 'string'
+            ? req.body.submitter_note.trim().slice(0, 500)
+            : null,
+        });
+        return res.status(202).json({ status: 'pending', id: cr.id });
+      }
+
+      await withTransaction(async (client) => {
+        const r = await applyChange(client, {
+          treeId: tree.id,
+          op_type: 'delete',
+          entity: 'person',
+          target_id: id,
+        });
+        await recordApplied(client, {
+          tree_id: tree.id,
+          op_type: 'delete',
+          entity: 'person',
+          target_id: id,
+          before_snapshot: r.before,
+          resolved_by: isAdmin ? req.admin.id : null,
+        });
+        return r;
       });
-      return res.status(202).json({ status: 'pending', id: cr.id });
+      return res.json({ deleted: id });
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') return res.status(404).json({ error: 'Person not found' });
+      return next(err);
     }
-    await withTransaction(async (client) => {
-      const r = await applyChange(client, { op_type: 'delete', entity: 'person', target_id: id });
-      await recordApplied(client, {
-        tree_id: r.before.person.tree_id, op_type: 'delete', entity: 'person', target_id: id,
-        before_snapshot: r.before, resolved_by: req.admin ? req.admin.id : null,
-      });
-      return r;
-    });
-    res.json({ deleted: id });
-  } catch (err) {
-    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: 'Person not found' });
-    console.error('DELETE /api/persons/:id error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
   }
-});
+);
 
 module.exports = router;

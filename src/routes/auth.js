@@ -1,122 +1,85 @@
 const express = require('express');
-const router = express.Router();
+const router = express.Router({ mergeParams: true });
 const pool = require('../db/client');
-const { hashPassword, verifyPassword, signToken } = require('../auth/credentials');
-const { requireAdmin } = require('../middleware/auth');
+const { verifyPasswordConstantTime } = require('../auth/credentials');
+const {
+  createSession,
+  setSessionCookie,
+  clearSessionCookie,
+  getSessionCookieName,
+  revokeSessionByToken,
+} = require('../services/sessions');
+const { requireVillageAdmin } = require('../middleware/auth');
+const { isVillageAdminUser } = require('../middleware/passcode');
+const { authLimiter } = require('../middleware/rate-limit');
+const { authLoginSchema, validateBody } = require('../validation/schemas');
 
-const COOKIE_NAME = 'token';
-// Shared attributes so clearCookie matches the cookie set at login/setup.
-const COOKIE_BASE = {
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production',
-};
-const COOKIE_OPTS = { ...COOKIE_BASE, maxAge: 7 * 24 * 60 * 60 * 1000 };
-
-const MIN_USERNAME = 3;
-const MIN_PASSWORD = 8;
-
-function validateCreds(username, password) {
-  if (!username || typeof username !== 'string' || username.trim().length < MIN_USERNAME) {
-    return `username must be at least ${MIN_USERNAME} characters`;
-  }
-  if (!password || typeof password !== 'string' || password.length < MIN_PASSWORD) {
-    return `password must be at least ${MIN_PASSWORD} characters`;
-  }
-  return null;
-}
-
-async function adminCount() {
-  const { rows } = await pool.query('SELECT COUNT(*) FROM admin_user');
-  return parseInt(rows[0].count, 10);
-}
-
-function issueCookie(res, admin) {
-  const token = signToken({ id: admin.id, username: admin.username });
-  res.cookie(COOKIE_NAME, token, COOKIE_OPTS);
-}
-
-router.get('/status', async (req, res) => {
+// GET /api/v/:slug/auth/status — always returns 200 (zero 401 console noise)
+router.get('/status', async (req, res, next) => {
   try {
-    const count = await adminCount();
-    res.json({ needsSetup: count === 0, authed: !!req.admin });
+    const isVillageAdmin = await isVillageAdminUser(req);
+    res.json({
+      authed: Boolean(req.admin),
+      is_village_admin: isVillageAdmin,
+      username: isVillageAdmin && req.admin ? req.admin.username : null,
+      role: isVillageAdmin && req.admin ? req.admin.role : null,
+    });
   } catch (err) {
-    console.error('GET /api/auth/status error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    next(err);
   }
 });
 
-// First-run only: create the first admin while the table is empty. Hard-guarded.
-router.post('/setup', async (req, res) => {
-  const { username, password } = req.body;
-  const invalid = validateCreds(username, password);
-  if (invalid) return res.status(400).json({ error: invalid });
-  try {
-    if ((await adminCount()) > 0) {
-      return res.status(409).json({ error: 'Admin already exists' });
-    }
-    const hash = await hashPassword(password);
-    const { rows } = await pool.query(
-      'INSERT INTO admin_user (username, password_hash) VALUES ($1, $2) RETURNING id, username',
-      [username.trim(), hash]
-    );
-    issueCookie(res, rows[0]);
-    res.status(201).json({ username: rows[0].username });
-  } catch (err) {
-    console.error('POST /api/auth/setup error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-router.post('/login', async (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) {
-    return res.status(400).json({ error: 'username and password are required' });
-  }
+// POST /api/v/:slug/auth/login
+router.post('/login', authLimiter, validateBody(authLoginSchema), async (req, res, next) => {
+  const { username, password } = req.validatedBody;
   try {
     const { rows } = await pool.query(
-      'SELECT id, username, password_hash FROM admin_user WHERE username = $1',
+      'SELECT id, username, password_hash, role, is_active FROM admin_user WHERE username = $1',
       [username]
     );
-    const admin = rows[0];
-    const ok = admin && (await verifyPassword(password, admin.password_hash));
-    if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
-    issueCookie(res, admin);
-    res.json({ username: admin.username });
+    const user = rows[0] || null;
+    const valid = await verifyPasswordConstantTime(password, user ? user.password_hash : null);
+    if (!user || !user.is_active || !valid) {
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    if (user.role !== 'super_admin') {
+      const membership = await pool.query(
+        'SELECT 1 FROM village_admin WHERE tree_id = $1 AND admin_user_id = $2',
+        [req.tree.id, user.id]
+      );
+      if (!membership.rows[0]) {
+        return res.status(403).json({ error: 'Village admin access required' });
+      }
+    }
+
+    const { token } = await createSession(user.id);
+    setSessionCookie(res, token);
+    return res.json({ username: user.username, role: user.role });
   } catch (err) {
-    console.error('POST /api/auth/login error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
-router.post('/logout', (req, res) => {
-  res.clearCookie(COOKIE_NAME, COOKIE_BASE);
-  res.json({ ok: true });
-});
-
-router.get('/me', (req, res) => {
-  if (!req.admin) return res.status(401).json({ error: 'Not authenticated' });
-  res.json({ username: req.admin.username });
-});
-
-// Authenticated admins can create additional admins.
-router.post('/admins', requireAdmin, async (req, res) => {
-  const { username, password } = req.body;
-  const invalid = validateCreds(username, password);
-  if (invalid) return res.status(400).json({ error: invalid });
+// POST /api/v/:slug/auth/logout
+router.post('/logout', async (req, res, next) => {
   try {
-    const existing = await pool.query('SELECT 1 FROM admin_user WHERE username = $1', [username.trim()]);
-    if (existing.rows[0]) return res.status(409).json({ error: 'Username already exists' });
-    const hash = await hashPassword(password);
-    const { rows } = await pool.query(
-      'INSERT INTO admin_user (username, password_hash) VALUES ($1, $2) RETURNING id, username',
-      [username.trim(), hash]
-    );
-    res.status(201).json({ username: rows[0].username });
+    const token = req.cookies && req.cookies[getSessionCookieName()];
+    if (token) await revokeSessionByToken(token);
+    clearSessionCookie(res);
+    res.json({ ok: true });
   } catch (err) {
-    console.error('POST /api/auth/admins error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    next(err);
   }
+});
+
+// GET /api/v/:slug/auth/me
+router.get('/me', requireVillageAdmin, (req, res) => {
+  res.json({
+    id: req.admin.id,
+    username: req.admin.username,
+    role: req.admin.role,
+  });
 });
 
 module.exports = router;
