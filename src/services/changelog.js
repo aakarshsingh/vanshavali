@@ -163,7 +163,7 @@ function redactSnapshotPerson(person, livePerson, yearOpts) {
 // fields can never leak into `/changes/applied`.
 function redactPublicHistoryEntry(
   row,
-  { livePerson = null, showYearsDeceased = false, showBirthYearLiving = false } = {}
+  { livePerson = null, livePersons = null, showYearsDeceased = false, showBirthYearLiving = false } = {}
 ) {
   const before = row.before_snapshot;
   const after = row.after_snapshot;
@@ -176,7 +176,7 @@ function redactPublicHistoryEntry(
     return summarize(before, after, { allowlist: SETTINGS_DIFF_ALLOWLIST });
   }
   if (row.entity === 'lineage') {
-    const redactChain = (snap) => ((snap && snap.ancestors) || []).map((a) => serializePerson(a, { isAdmin: false, ...yearOpts }));
+    const redactChain = (snap) => ((snap && snap.ancestors) || []).map((a) => redactSnapshotPerson(a, livePersons && livePersons.get(a.id), yearOpts));
     return {
       type: 'update',
       before: { ancestors: redactChain(before) },

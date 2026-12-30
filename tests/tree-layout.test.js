@@ -178,6 +178,51 @@ describe('splitTree', () => {
     expect(split.focalId).toBe('f0');
     expect(split.descendantPersons.map((p) => p.id)).toEqual(['f0', 'c1', 'c2']);
   });
+
+  const people = (...ids) => ids.map((id) => ({ id, name_en: id }));
+  const links = (...pairs) => pairs.map(([parent_id, child_id]) => ({ parent_id, child_id }));
+
+  test('empty input yields an empty split', () => {
+    expect(splitTree([], [])).toEqual({
+      ancestorChain: [], focalId: null, descendantPersons: [], descendantRelationships: [],
+    });
+  });
+
+  test('the strip stops below an ancestor who has another child, and excludes that branch', () => {
+    const persons = people('elder', 'parent', 'focal', 'uncle', 'son');
+    const rels = links(['elder', 'parent'], ['elder', 'uncle'], ['parent', 'focal'], ['focal', 'son']);
+    const split = splitTree(persons, rels, { focalPersonId: 'focal' });
+    expect(split.ancestorChain).toEqual(['parent']);
+    expect(split.descendantPersons.map((p) => p.id)).toEqual(['focal', 'son']);
+    expect(split.descendantRelationships).toEqual(links(['focal', 'son']));
+  });
+
+  test('a focal id that no longer exists falls back to the first branch point', () => {
+    const persons = people('elder', 'head', 'son', 'daughter');
+    const rels = links(['elder', 'head'], ['head', 'son'], ['head', 'daughter']);
+    const split = splitTree(persons, rels, { focalPersonId: 'deleted' });
+    expect(split.focalId).toBe('head');
+    expect(split.ancestorChain).toEqual(['elder']);
+  });
+
+  test('terminates on cyclic links and returns each person at most once', () => {
+    const persons = people('a', 'b', 'c', 'd');
+    const rels = links(['a', 'b'], ['b', 'c'], ['c', 'a'], ['c', 'd']);
+    for (const opts of [undefined, { focalPersonId: 'b' }, { focalPersonId: 'd' }, { ancestorStripEnabled: false }]) {
+      const split = splitTree(persons, rels, opts);
+      const ids = split.descendantPersons.map((p) => p.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(new Set(split.ancestorChain).size).toBe(split.ancestorChain.length);
+      expect(split.focalId).toBeTruthy();
+    }
+    expect(splitTree(persons, rels, { focalPersonId: 'd' }).ancestorChain).toEqual([]);
+  });
+
+  test('does not modify its input', () => {
+    const persons = Object.freeze(people('a', 'b').map(Object.freeze));
+    const rels = Object.freeze(links(['a', 'b']).map(Object.freeze));
+    expect(() => splitTree(persons, rels, { focalPersonId: 'b' })).not.toThrow();
+  });
 });
 
 describe('one row per generation', () => {

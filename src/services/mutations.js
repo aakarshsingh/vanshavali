@@ -216,6 +216,10 @@ async function updateTree(client, treeId, payload) {
     const clean = serializeTree(beforeRow, { isAdmin: true });
     return { before: clean, after: clean };
   }
+  if (payload.focal_person_id) {
+    const focal = await fetchOne(client, 'SELECT id FROM person WHERE id = $1 AND tree_id = $2', [payload.focal_person_id, tid]);
+    if (!focal) throw makeError('BAD_REQUEST', 400, 'Focal person not found in this village');
+  }
   sets.push('updated_at = now()');
   vals.push(tid);
   const { rows } = await client.query(`UPDATE tree SET ${sets.join(', ')} WHERE id = $${i} RETURNING *`, vals);
@@ -256,12 +260,13 @@ async function approveChangeRequest(client, { treeId, changeId, adminId, editedP
   const payload = editedPayload !== undefined ? editedPayload : (cr.payload || {});
   const result = await applyChange(client, { treeId: tid, op_type: cr.op_type, entity: cr.entity, target_id: cr.target_id, payload });
 
+  const created = cr.op_type === 'create' ? (result.after[cr.entity] || {}).id : null;
   await client.query(
     `UPDATE change_request
         SET status = 'applied', payload = $1, before_snapshot = $2, after_snapshot = $3,
-            resolved_by = $4, resolved_at = now()
+            resolved_by = $4, resolved_at = now(), target_id = $7
       WHERE id = $5 AND tree_id = $6`,
-    [JSON.stringify(payload ?? null), JSON.stringify(result.before ?? null), JSON.stringify(result.after ?? null), adminId || null, changeId, tid]
+    [JSON.stringify(payload ?? null), JSON.stringify(result.before ?? null), JSON.stringify(result.after ?? null), adminId || null, changeId, tid, created || cr.target_id]
   );
   return { id: changeId, status: 'applied', before: result.before, after: result.after };
 }
