@@ -300,6 +300,20 @@ describe('Phase B2: security headers, cache-control, body limit, CSRF, and rate 
       .send({ op_type: 'create' });
     expect(blocked.status).toBe(429);
   });
+
+  test('rate limits count each visitor, not the Railway edge node in front of them', async () => {
+    const app = express();
+    applySecurityMiddleware(app);
+    app.use(createRateLimiter({ windowMs: 60_000, limit: 2 }));
+    app.get('/', (req, res) => res.json({ ip: req.ip }));
+    // Railway sends "visitor, edge" and drops any value the visitor supplied.
+    const hit = (visitor, edge) => request(app).get('/').set('X-Forwarded-For', `${visitor}, ${edge}`);
+
+    expect((await hit('203.0.113.7', '152.233.68.97')).body.ip).toBe('203.0.113.7');
+    expect((await hit('203.0.113.7', '152.233.68.98')).status).toBe(200);
+    expect((await hit('203.0.113.7', '152.233.15.120')).status).toBe(429);
+    expect((await hit('203.0.113.8', '152.233.68.97')).status).toBe(200);
+  });
 });
 
 describe('Phase B2: strict Zod schemas', () => {
