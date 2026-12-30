@@ -480,6 +480,33 @@ function addCollapseToggle(g, id, cx, cy, isCollapsed) {
   g.appendChild(t);
 }
 
+function escapeCssValue(value) {
+  const s = String(value);
+  return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+    ? CSS.escape(s)
+    : s.replace(/([^\w-])/g, '\\$1');
+}
+
+function addPendingBadge(g, x, y, lang) {
+  const badge = svgEl('g', { class: 'pending-badge' });
+  const label = lang === 'hi' ? 'लंबित' : 'Pending';
+  const w = 52;
+  const h = 15;
+  badge.appendChild(svgEl('rect', {
+    x, y: y - h + 2, width: w, height: h, rx: 7,
+    fill: '#f7ecd5', stroke: '#b57e22', 'stroke-width': 1,
+  }));
+  const t = svgEl('text', {
+    x: x + w / 2, y: y - h / 2 + 2,
+    'text-anchor': 'middle', 'dominant-baseline': 'central',
+    'font-size': 9, 'font-weight': 'bold', fill: '#5c3d1e',
+  });
+  t.textContent = label;
+  t.setAttribute('font-family', FONT);
+  badge.appendChild(t);
+  g.appendChild(badge);
+}
+
 function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, depthById, hasChildren, parentOf) {
   const nodeGroup = svgEl('g', { class: 'nodes' });
   const metrics = (typeof NodeMetrics !== 'undefined') ? NodeMetrics : null;
@@ -496,12 +523,14 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
     const depth = depthById[pos.id] || 0;
     const isPatriarch = focalId && person.id === focalId;
 
-    const g = svgEl('g', {
-      class: 'node',
+    const attrs = {
+      class: person.__pending ? 'node node--pending' : 'node',
       'data-id': person.id,
       'data-name-en': person.name_en || '',
       'data-name-hi': person.name_hi || '',
-    });
+    };
+    if (isPatriarch) attrs['data-focal'] = 'true';
+    const g = svgEl('g', attrs);
 
     if (metrics) {
       const spec = metrics.cardSpec(person, lang, isPatriarch);
@@ -537,31 +566,50 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
       addEditIcon(g, person.id, x + pos.width - 11, y + 11);
     }
 
+    if (person.__pending) {
+      addPendingBadge(g, x + 2, y - 2, lang);
+    }
+
     addAddChildIcon(g, person.id, x + pos.width - 11, y + nodeH + 12);
     if (hasChildren.has(pos.id)) {
       addCollapseToggle(g, pos.id, x + pos.width / 2, y + nodeH, collapsed.has(pos.id));
     }
 
     // Chain highlight on hover (locked/view mode): light up the lineage up to
-    // the root. In unlocked mode we keep hover focused on the edit affordances.
+    // the root unless the bottom sheet is holding an active lineage selection.
+    const isSheetOpen = () => {
+      const sheet = document.getElementById('person-sheet');
+      return Boolean(sheet && !sheet.hidden);
+    };
+    const isTouchUi = () => (
+      typeof window !== 'undefined' && (
+        (typeof window.matchMedia === 'function' && window.matchMedia('(hover: none), (pointer: coarse)').matches)
+        || (window.innerWidth > 0 && window.innerWidth < 768)
+      )
+    );
+
     g.addEventListener('mouseenter', () => {
-      if (!window.__locked) return;
+      if (!window.__locked || isSheetOpen()) return;
       let cur = pos.id;
       const seen = {};
       while (cur && !seen[cur]) {
         seen[cur] = true;
-        const el = nodeGroup.querySelector(`.node[data-id="${cur}"]`);
+        const el = nodeGroup.querySelector(`.node[data-id="${escapeCssValue(cur)}"]`);
         if (el) el.classList.add('chain');
         cur = parentOf[cur];
       }
     });
     g.addEventListener('mouseleave', () => {
+      if (isSheetOpen()) return;
       nodeGroup.querySelectorAll('.node.chain').forEach((el) => el.classList.remove('chain'));
     });
 
     g.addEventListener('click', (e) => {
-      if (window.__locked) return;
       e.stopPropagation();
+      if (window.__locked || isTouchUi()) {
+        if (typeof window.openBottomSheet === 'function') window.openBottomSheet(person.id);
+        return;
+      }
       if (typeof openEdit === 'function') openEdit(person.id);
     });
 
@@ -576,13 +624,6 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
   }
 
   svg.appendChild(nodeGroup);
-}
-
-function formatYears(birth, death) {
-  if (birth && death) return `${birth} – ${death}`;
-  if (birth) return `b. ${birth}`;
-  if (death) return `d. ${death}`;
-  return '';
 }
 
 window.renderTree = renderTree;

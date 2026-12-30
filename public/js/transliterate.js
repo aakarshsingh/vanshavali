@@ -1,6 +1,8 @@
 // English -> Hindi transliteration suggestion chips.
-// In demo mode (/mock and /mock/admin), shows a clear message without making
-// any network requests. Uses DOM builders (never innerHTML) for messages.
+// Uses the `input` event (respecting IME composition), debounces only when the
+// trimmed value changes, preserves chips on Tab/arrow navigation, and guards
+// against out-of-order async responses with a monotonic sequence ID.
+// In demo mode (/mock and /mock/admin), shows a clear message without network calls.
 
 export const DEMO_UNAVAILABLE_MSG = 'Hindi suggestions unavailable in demo mode';
 const _transCache = new Map();
@@ -74,45 +76,57 @@ export function attachTransliterate(inputEl, outputEl, opts = {}) {
   if (!inputEl || !outputEl) return;
   const container = opts.container || _getChipContainer(inputEl);
   const isMock = _resolveMockMode(opts);
+  const debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : 600;
   const translit = opts.translit
     || (opts.client && ((t) => opts.client.transliterate(t)))
     || (typeof window !== 'undefined' && window.api && ((t) => window.api.transliterate(t)))
     || null;
+
   let debounceTimer = null;
+  let lastText = (inputEl.value || '').trim();
+  let reqSeq = 0;
+  let composing = false;
 
   if (isMock) {
     _showMessage(container, DEMO_UNAVAILABLE_MSG);
   }
 
-  inputEl.addEventListener('keyup', () => {
-    const text = inputEl.value.trim();
-    clearTimeout(debounceTimer);
-
+  function handleChange() {
+    const text = (inputEl.value || '').trim();
     if (isMock) {
       _showMessage(container, DEMO_UNAVAILABLE_MSG);
       return;
     }
 
-    _clearChips(container);
-    if (!text) return;
+    if (text === lastText) return;
+    lastText = text;
+    clearTimeout(debounceTimer);
+    const seq = ++reqSeq;
+
+    if (!text) {
+      _clearChips(container);
+      return;
+    }
     if (!translit) {
       _showMessage(container, 'Suggestions unavailable — type Hindi directly');
       return;
     }
 
     debounceTimer = setTimeout(() => {
+      if (seq !== reqSeq || (inputEl.value || '').trim() !== text) return;
       if (_transCache.has(text)) {
         _applySuggestions(container, _transCache.get(text), outputEl);
         return;
       }
 
       _showSpinner(container);
-      translit(text).then((data) => {
+      Promise.resolve(translit(text)).then((data) => {
+        if (seq !== reqSeq || (inputEl.value || '').trim() !== text) return;
         if (data && data.demoUnavailable) {
           _showMessage(container, DEMO_UNAVAILABLE_MSG);
           return;
         }
-        const options = (data && data.options) ? data.options : [];
+        const options = (data && Array.isArray(data.options)) ? data.options : [];
         if (options.length === 0) {
           _showMessage(container, 'No suggestions — type Hindi directly');
         } else {
@@ -120,15 +134,29 @@ export function attachTransliterate(inputEl, outputEl, opts = {}) {
           _applySuggestions(container, options, outputEl);
         }
       }).catch(() => {
+        if (seq !== reqSeq || (inputEl.value || '').trim() !== text) return;
         _showMessage(container, 'Suggestions unavailable — type Hindi directly');
       });
-    }, 600);
+    }, debounceMs);
+  }
+
+  inputEl.addEventListener('compositionstart', () => { composing = true; });
+  inputEl.addEventListener('compositionend', () => {
+    composing = false;
+    handleChange();
+  });
+  inputEl.addEventListener('input', (e) => {
+    if (composing || (e && e.isComposing)) return;
+    handleChange();
   });
 
   inputEl.addEventListener('blur', () => {
     if (isMock) {
       _showMessage(container, DEMO_UNAVAILABLE_MSG);
-    } else if (!inputEl.value.trim()) {
+    } else if (!(inputEl.value || '').trim()) {
+      clearTimeout(debounceTimer);
+      lastText = '';
+      reqSeq += 1;
       _clearChips(container);
     }
   });

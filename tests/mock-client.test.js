@@ -344,7 +344,7 @@ describe('Phase B4: Client adapters, LocalMockClient & slug-namespaced storage',
       });
 
       expect(container.children[0].textContent).toBe(DEMO_UNAVAILABLE_MSG);
-      listeners.keyup();
+      listeners.input({ isComposing: false });
       expect(called).toBe(false);
       expect(container.children[0].textContent).toBe(DEMO_UNAVAILABLE_MSG);
     } finally {

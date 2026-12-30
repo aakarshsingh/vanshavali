@@ -1,31 +1,70 @@
 // Public, read-only version history. Lists applied + reverted changes
 // (anonymized — no admin identity, no revert controls) from
-// /api/changes/applied in a toggleable side panel. Panel styling lives in
-// css/main.css (#history-panel). Exposed as window.historyPanel — never
-// `window.history` (browser built-in).
+// /api/v/:slug/changes/applied in a toggleable side panel docked below toolbar.
+// Uses DOM builders (createElement + textContent) exclusively — zero innerHTML.
+// Exposed as window.historyPanel — never `window.history` (browser built-in).
 
 const HISTORY_FIELD_LABELS = {
-  name_en: 'Name', name_hi: 'Name (Hindi)', birth_year: 'Birth year',
-  death_year: 'Death year', deceased: 'Deceased',
-  spouse_en: 'Spouse', spouse_hi: 'Spouse (Hindi)',
-  spouse_birth_year: 'Spouse birth year', spouse_death_year: 'Spouse death year',
-  spouse_deceased: 'Spouse deceased', spouse_gender: 'Spouse gender',
-  gender: 'Gender', notes: 'Notes', sequence: 'Sequence',
-  title_en: 'Title', title_hi: 'Title (Hindi)',
+  en: {
+    name_en: 'Name', name_hi: 'Name (Hindi)', birth_year: 'Birth year',
+    death_year: 'Death year', deceased: 'Status',
+    spouse_en: 'Spouse', spouse_hi: 'Spouse (Hindi)',
+    spouse_birth_year: 'Spouse birth year', spouse_death_year: 'Spouse death year',
+    spouse_deceased: 'Spouse status', spouse_gender: 'Spouse gender',
+    gender: 'Gender', notes: 'Notes', sequence: 'Sequence',
+    title_en: 'Title', title_hi: 'Title (Hindi)',
+    focal_person_id: 'Focal person', ancestor_strip_enabled: 'Ancestor strip',
+    ancestor_era_caption: 'Ancestor era caption',
+  },
+  hi: {
+    name_en: 'नाम (अंग्रेज़ी)', name_hi: 'नाम (हिन्दी)', birth_year: 'जन्म वर्ष',
+    death_year: 'मृत्यु वर्ष', deceased: 'स्थिति',
+    spouse_en: 'जीवनसाथी (अंग्रेज़ी)', spouse_hi: 'जीवनसाथी (हिन्दी)',
+    spouse_birth_year: 'जीवनसाथी जन्म वर्ष', spouse_death_year: 'जीवनसाथी मृत्यु वर्ष',
+    spouse_deceased: 'जीवनसाथी स्थिति', spouse_gender: 'जीवनसाथी लिंग',
+    gender: 'लिंग', notes: 'टिप्पणी', sequence: 'क्रम',
+    title_en: 'शीर्षक (अंग्रेज़ी)', title_hi: 'शीर्षक (हिन्दी)',
+    focal_person_id: 'मुख्य व्यक्ति', ancestor_strip_enabled: 'पूर्वज पट्टी',
+    ancestor_era_caption: 'पूर्वज काल शीर्षक',
+  },
 };
 
-// Fields that are noise in a public diff (positions, ids, timestamps).
+const HISTORY_COPY = {
+  en: {
+    heading: 'Version History', close: 'Close', loading: 'Loading…',
+    empty: 'No changes recorded yet.', error: 'Could not load history.',
+    reverted: 'reverted', added_person: 'Added person', removed_person: 'Removed person',
+    edited_person: 'Edited person', added_link: 'Added a family link',
+    removed_link: 'Removed a family link', updated_title: 'Updated tree details',
+    updated_lineage: 'Updated ancestor lineage', updated_settings: 'Updated settings',
+    updated_entry: 'Updated record', male: 'Male', female: 'Female', other: 'Other',
+    living: 'Living', deceased: 'Deceased', yes: 'Yes', no: 'No',
+  },
+  hi: {
+    heading: 'संशोधन इतिहास', close: 'बंद करें', loading: 'लोड हो रहा है…',
+    empty: 'अभी तक कोई बदलाव दर्ज नहीं है।', error: 'इतिहास लोड नहीं हो सका।',
+    reverted: 'पूर्ववत', added_person: 'व्यक्ति जोड़ा गया', removed_person: 'व्यक्ति हटाया गया',
+    edited_person: 'व्यक्ति संपादित', added_link: 'पारिवारिक संबंध जोड़ा गया',
+    removed_link: 'पारिवारिक संबंध हटाया गया', updated_title: 'वृक्ष विवरण अपडेट किया गया',
+    updated_lineage: 'पूर्वज श्रृंखला अपडेट की गई', updated_settings: 'सेटिंग्स अपडेट की गईं',
+    updated_entry: 'रिकॉर्ड अपडेट किया गया', male: 'पुरुष', female: 'महिला', other: 'अन्य',
+    living: 'जीवित', deceased: 'दिवंगत', yes: 'हाँ', no: 'नहीं',
+  },
+};
+
 const HISTORY_SKIP_FIELDS = new Set([
   'x_pos', 'y_pos', 'id', 'tree_id', 'updated_at', 'created_at',
 ]);
 
-function _hEsc(s) {
-  return String(s == null ? '' : s).replace(/[<>&"]/g, (c) =>
-    ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
-}
+let _hLastEntries = null;
 
 function _hLang() {
   return (window.__state && window.__state.lang) === 'hi' ? 'hi' : 'en';
+}
+
+function _hCopy(key) {
+  const lang = _hLang();
+  return (HISTORY_COPY[lang] && HISTORY_COPY[lang][key]) || HISTORY_COPY.en[key] || key;
 }
 
 function _hPersonName(person) {
@@ -46,72 +85,137 @@ function _hDate(iso) {
   });
 }
 
-function _hVal(v) {
+function _hFormatVal(field, v) {
   if (v === null || v === undefined || v === '') return '—';
-  if (v === true) return 'yes';
-  if (v === false) return 'no';
+  if (field === 'gender' || field === 'spouse_gender') {
+    const code = String(v).trim().toLowerCase();
+    if (code === 'm' || code === 'male') return _hCopy('male');
+    if (code === 'f' || code === 'female') return _hCopy('female');
+    if (code === 'other') return _hCopy('other');
+  }
+  if (field === 'deceased' || field === 'spouse_deceased') {
+    if (v === true || v === 'true') return _hCopy('deceased');
+    if (v === false || v === 'false') return _hCopy('living');
+  }
+  if (v === true) return _hCopy('yes');
+  if (v === false) return _hCopy('no');
   return String(v);
 }
 
-// Render the field-level diff of an update (changed = { field: { from, to } }).
-function _hChangedHtml(changed) {
-  if (!changed) return '';
-  const rows = Object.keys(changed)
-    .filter((k) => !HISTORY_SKIP_FIELDS.has(k))
-    .map((k) => {
-      const label = HISTORY_FIELD_LABELS[k] || k;
-      const { from, to } = changed[k] || {};
-      return `<div class="h-diff"><span class="h-field">${_hEsc(label)}</span> ` +
-        `<span class="h-from">${_hEsc(_hVal(from))}</span> → ` +
-        `<span class="h-to">${_hEsc(_hVal(to))}</span></div>`;
-    });
-  return rows.join('');
+function _hEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
 }
 
-// Turn one applied/reverted change into { action, detail(HTML) }.
+function _hVisibleChanges(changed) {
+  if (!changed || typeof changed !== 'object') return [];
+  const labels = HISTORY_FIELD_LABELS[_hLang()] || HISTORY_FIELD_LABELS.en;
+  const rows = [];
+  for (const k of Object.keys(changed)) {
+    if (HISTORY_SKIP_FIELDS.has(k)) continue;
+    const pair = changed[k] || {};
+    const fromVal = _hFormatVal(k, pair.from);
+    const toVal = _hFormatVal(k, pair.to);
+    if (fromVal === toVal) continue;
+    rows.push({
+      label: labels[k] || HISTORY_FIELD_LABELS.en[k] || k.replace(/_/g, ' '),
+      from: fromVal,
+      to: toVal,
+    });
+  }
+  return rows;
+}
+
 function _hDescribe(entry) {
-  const { op_type, entity } = entry;
-  const s = entry.summary || {};
+  const { op_type, entity } = entry || {};
+  const s = (entry && entry.summary) || {};
+  const isUpdate = s.type === 'update' || op_type === 'update';
   if (entity === 'person') {
-    if (s.type === 'create') {
+    if (s.type === 'create' || op_type === 'create') {
       const p = (s.after && s.after.person) || s.after || {};
-      return { action: 'Added person', detail: _hEsc(_hPersonName(p)) };
+      return { action: _hCopy('added_person'), textDetail: _hPersonName(p), changes: [], isUpdate: false };
     }
-    if (s.type === 'delete') {
+    if (s.type === 'delete' || op_type === 'delete') {
       const p = (s.before && s.before.person) || s.before || {};
-      return { action: 'Removed person', detail: _hEsc(_hPersonName(p)) };
+      return { action: _hCopy('removed_person'), textDetail: _hPersonName(p), changes: [], isUpdate: false };
     }
-    // Always name WHO changed (identity is sent by the server alongside the diff).
     const who = s.identity ? _hPersonName(s.identity) : '';
-    return { action: who ? 'Edited person: ' + who : 'Edited person', detail: _hChangedHtml(s.changed) };
+    return {
+      action: who ? `${_hCopy('edited_person')}: ${who}` : _hCopy('edited_person'),
+      textDetail: '',
+      changes: _hVisibleChanges(s.changed),
+      isUpdate: true,
+    };
   }
   if (entity === 'relationship') {
-    if (s.type === 'delete') return { action: 'Removed a family link', detail: '' };
-    return { action: 'Added a family link', detail: '' };
+    if (s.type === 'delete' || op_type === 'delete') {
+      return { action: _hCopy('removed_link'), textDetail: '', changes: [], isUpdate: false };
+    }
+    return { action: _hCopy('added_link'), textDetail: '', changes: [], isUpdate: false };
   }
   if (entity === 'tree') {
-    return { action: 'Updated the title', detail: _hChangedHtml(s.changed) };
+    return { action: _hCopy('updated_title'), textDetail: '', changes: _hVisibleChanges(s.changed), isUpdate: true };
   }
-  return { action: `${_hEsc(op_type)} ${_hEsc(entity)}`, detail: '' };
+  if (entity === 'lineage') {
+    return { action: _hCopy('updated_lineage'), textDetail: '', changes: _hVisibleChanges(s.changed), isUpdate: false };
+  }
+  if (entity === 'settings') {
+    return { action: _hCopy('updated_settings'), textDetail: '', changes: _hVisibleChanges(s.changed), isUpdate };
+  }
+  return { action: _hCopy('updated_entry'), textDetail: '', changes: _hVisibleChanges(s.changed), isUpdate };
+}
+
+function _hSetStatus(listEl, msg) {
+  listEl.textContent = '';
+  listEl.appendChild(_hEl('div', 'h-empty', msg));
 }
 
 function _hRender(listEl, entries) {
+  listEl.textContent = '';
   if (!Array.isArray(entries) || entries.length === 0) {
-    listEl.innerHTML = '<div class="h-empty">No changes recorded yet.</div>';
+    _hSetStatus(listEl, _hCopy('empty'));
     return;
   }
-  listEl.innerHTML = entries.map((e) => {
-    const { action, detail } = _hDescribe(e);
+  let rendered = 0;
+  for (const e of entries) {
+    const desc = _hDescribe(e);
+    // Filter out update rows whose fields were all redacted or skipped.
+    if (desc.isUpdate && desc.changes.length === 0 && !desc.textDetail) continue;
+
     const reverted = e.status === 'reverted';
-    return '<div class="h-item' + (reverted ? ' h-reverted' : '') + '">' +
-      '<div class="h-row">' +
-        '<span class="h-action">' + _hEsc(action) + '</span>' +
-        (reverted ? '<span class="h-badge">reverted</span>' : '') +
-      '</div>' +
-      (detail ? '<div class="h-detail">' + detail + '</div>' : '') +
-      '<div class="h-when">' + _hEsc(_hDate(e.resolved_at)) + '</div>' +
-    '</div>';
-  }).join('');
+    const item = _hEl('div', reverted ? 'h-item h-reverted' : 'h-item');
+
+    const row = _hEl('div', 'h-row');
+    row.appendChild(_hEl('span', 'h-action', desc.action));
+    if (reverted) row.appendChild(_hEl('span', 'h-badge', _hCopy('reverted')));
+    item.appendChild(row);
+
+    const detail = _hEl('div', 'h-detail');
+    let hasDetail = false;
+    if (desc.textDetail) {
+      detail.textContent = desc.textDetail;
+      hasDetail = true;
+    } else if (desc.changes.length > 0) {
+      for (const ch of desc.changes) {
+        const diffRow = _hEl('div', 'h-diff');
+        diffRow.appendChild(_hEl('span', 'h-field', ch.label));
+        diffRow.appendChild(_hEl('span', '', ' '));
+        diffRow.appendChild(_hEl('span', 'h-from', ch.from));
+        diffRow.appendChild(_hEl('span', '', ' → '));
+        diffRow.appendChild(_hEl('span', 'h-to', ch.to));
+        detail.appendChild(diffRow);
+      }
+      hasDetail = true;
+    }
+    if (hasDetail) item.appendChild(detail);
+
+    item.appendChild(_hEl('div', 'h-when', _hDate(e.resolved_at)));
+    listEl.appendChild(item);
+    rendered += 1;
+  }
+  if (rendered === 0) _hSetStatus(listEl, _hCopy('empty'));
 }
 
 function _hBuildPanel() {
@@ -119,42 +223,69 @@ function _hBuildPanel() {
   if (!panel) {
     panel = document.createElement('div');
     panel.id = 'history-panel';
-    document.body.appendChild(panel);
+    const host = document.querySelector('main') || document.body;
+    host.appendChild(panel);
   }
-  panel.innerHTML =
-    '<div class="h-head">' +
-      '<h2>Version History</h2>' +
-      '<button type="button" id="h-close" class="icon-btn" title="Close" aria-label="Close">×</button>' +
-    '</div>' +
-    '<div id="h-list" class="h-list" aria-live="polite"></div>';
-  const closeBtn = panel.querySelector('#h-close');
-  if (closeBtn) closeBtn.addEventListener('click', closeHistory);
+  panel.textContent = '';
+
+  const head = _hEl('div', 'h-head');
+  head.appendChild(_hEl('h2', '', _hCopy('heading')));
+
+  const closeBtn = _hEl('button', 'icon-btn', '×');
+  closeBtn.type = 'button';
+  closeBtn.id = 'h-close';
+  closeBtn.setAttribute('title', _hCopy('close'));
+  closeBtn.setAttribute('aria-label', _hCopy('close'));
+  closeBtn.addEventListener('click', closeHistory);
+  head.appendChild(closeBtn);
+
+  const list = _hEl('div', 'h-list');
+  list.id = 'h-list';
+  list.setAttribute('aria-live', 'polite');
+
+  panel.appendChild(head);
+  panel.appendChild(list);
   return panel;
 }
 
 async function openHistory() {
   const panel = _hBuildPanel();
   panel.hidden = false;
+  panel.inert = false;
+  panel.removeAttribute('inert');
   const listEl = panel.querySelector('#h-list');
-  listEl.innerHTML = '<div class="h-empty">Loading…</div>';
+  _hSetStatus(listEl, _hCopy('loading'));
   try {
     const entries = await api.appliedChanges();
+    _hLastEntries = entries;
     _hRender(listEl, entries);
   } catch (err) {
     console.warn('History load failed:', err.message);
-    listEl.innerHTML = '<div class="h-empty">Could not load history.</div>';
+    _hLastEntries = null;
+    _hSetStatus(listEl, _hCopy('error'));
   }
 }
 
 function closeHistory() {
   const panel = document.getElementById('history-panel');
-  if (panel) panel.hidden = true;
+  if (!panel) return;
+  panel.hidden = true;
+  panel.inert = true;
+  panel.setAttribute('inert', '');
 }
 
 function toggleHistory() {
   const panel = document.getElementById('history-panel');
   if (panel && !panel.hidden) closeHistory();
   else openHistory();
+}
+
+function refreshLang() {
+  const panel = document.getElementById('history-panel');
+  if (!panel || panel.hidden) return;
+  _hBuildPanel();
+  const listEl = panel.querySelector('#h-list');
+  if (_hLastEntries) _hRender(listEl, _hLastEntries);
 }
 
 function _hInit() {
@@ -169,4 +300,4 @@ if (document.readyState === 'loading') {
   _hInit();
 }
 
-window.historyPanel = { open: openHistory, close: closeHistory, toggle: toggleHistory };
+window.historyPanel = { open: openHistory, close: closeHistory, toggle: toggleHistory, refreshLang };

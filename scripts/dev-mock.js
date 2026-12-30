@@ -22,12 +22,13 @@ async function seedFromJson() {
   }
   const seed = JSON.parse(fs.readFileSync(SEED_PATH, 'utf8'));
 
-  const existing = await pool.query('SELECT id FROM tree LIMIT 1');
+  const existing = await pool.query('SELECT id, slug FROM tree LIMIT 1');
   let treeId;
+  let slug = seed.slug || 'suryapur';
   if (existing.rows[0]) {
     treeId = existing.rows[0].id;
+    slug = existing.rows[0].slug || slug;
   } else {
-    const slug = seed.slug || 'demo';
     const hasStrip = Boolean(seed.focal_person_id);
     const t = await pool.query(
       `INSERT INTO tree (slug, title_en, title_hi, ancestor_strip_enabled, ancestor_era_caption, show_years_deceased, show_birth_year_living)
@@ -87,7 +88,8 @@ async function seedFromJson() {
     );
     relCount++;
   }
-  console.log(`[dev:mock] seeded ${Object.keys(idMap).length} persons, ${relCount} relationships`);
+  console.log(`[dev:mock] seeded "${slug}" with ${Object.keys(idMap).length} persons, ${relCount} relationships`);
+  return slug;
 }
 
 (async () => {
@@ -95,13 +97,13 @@ async function seedFromJson() {
   console.log('  MOCK DB — in-memory (pg-mem). Data resets on restart.');
   console.log('==========================================================');
   await runMigrations();
-  await seedFromJson();
+  const slug = (await seedFromJson()) || 'suryapur';
   app.listen(PORT, (err) => {
     if (err) {
       console.error('[dev:mock] failed to start:', err.message);
       process.exit(1);
     }
-    console.log(`[dev:mock] running on http://localhost:${PORT}`);
+    console.log(`[dev:mock] running on http://localhost:${PORT}/mock and http://localhost:${PORT}/${slug}`);
   });
 })().catch((err) => {
   console.error('[dev:mock] failed to start:', err.message);

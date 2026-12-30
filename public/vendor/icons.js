@@ -92,6 +92,11 @@
       ['path', { d: 'M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z' }],
       ['path', { d: 'm15 5 4 4' }],
     ],
+    'more-vertical': [
+      ['circle', { cx: '12', cy: '5', r: '1' }],
+      ['circle', { cx: '12', cy: '12', r: '1' }],
+      ['circle', { cx: '12', cy: '19', r: '1' }],
+    ],
   };
 
   function buildIconSvg(name, extraClass) {
