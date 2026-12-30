@@ -29,6 +29,13 @@ const apiLimiter = createRateLimiter({
   message: 'Too many requests, please try again later',
 });
 
+// Generous page limiter for HTML entry routes serving SPA shells via sendFile.
+const pageLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  limit: 600,
+  message: 'Too many requests, please try again later',
+});
+
 // Strict authentication limiter for login and super-admin bootstrap.
 const authLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -102,6 +109,7 @@ function pendingQueueGuard({
 module.exports = {
   createRateLimiter,
   apiLimiter,
+  pageLimiter,
   authLimiter,
   passcodeLimiter,
   mutationLimiter,

@@ -6,7 +6,7 @@ const cookieParser = require('cookie-parser');
 const pool = require('./src/db/client');
 const { mapDbError } = require('./src/db/errors');
 const { applySecurityMiddleware } = require('./src/middleware/security');
-const { apiLimiter } = require('./src/middleware/rate-limit');
+const { apiLimiter, pageLimiter } = require('./src/middleware/rate-limit');
 const { attachAdmin } = require('./src/middleware/auth');
 const { resolveVillage, isValidVillageSlug } = require('./src/middleware/village');
 const superRouter = require('./src/routes/super');
@@ -66,24 +66,24 @@ app.get('/', (req, res) => {
 
 app.use(express.static(PUBLIC_DIR, { index: false }));
 
-app.get('/admin', (req, res) => {
+app.get('/admin', pageLimiter, (req, res) => {
   res.sendFile(fs.existsSync(SUPER_ADMIN_HTML) ? SUPER_ADMIN_HTML : ADMIN_HTML);
 });
 
-app.get('/mock', (req, res) => {
+app.get('/mock', pageLimiter, (req, res) => {
   res.sendFile(INDEX_HTML);
 });
 
-app.get('/mock/admin', (req, res) => {
+app.get('/mock/admin', pageLimiter, (req, res) => {
   res.sendFile(ADMIN_HTML);
 });
 
-app.get('/:slug/admin', (req, res, next) => {
+app.get('/:slug/admin', pageLimiter, (req, res, next) => {
   if (!isValidVillageSlug(req.params.slug)) return next();
   return res.sendFile(ADMIN_HTML);
 });
 
-app.get('/:slug', (req, res, next) => {
+app.get('/:slug', pageLimiter, (req, res, next) => {
   if (!isValidVillageSlug(req.params.slug)) return next();
   return res.sendFile(INDEX_HTML);
 });

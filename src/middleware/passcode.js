@@ -1,8 +1,8 @@
 const pool = require('../db/client');
 const {
-  getPasscodeCookieName,
-  getPasscodePolicy,
-  verifyPasscodeCookie,
+  getGateCookieName,
+  loadGatePolicy,
+  verifyGateToken,
 } = require('../services/passcode');
 
 const PROTECTED_LABEL = 'Protected Vanshavali';
@@ -35,13 +35,13 @@ async function loadGateState(req, { db = pool, env = process.env } = {}) {
   }
 
   const [policy, adminBypass] = await Promise.all([
-    getPasscodePolicy(tree.id, { db }),
+    loadGatePolicy(tree.id, { db }),
     isVillageAdminUser(req, db),
   ]);
 
-  const rawCookie = req.cookies && req.cookies[getPasscodeCookieName(tree.slug)];
+  const rawCookie = req.cookies && req.cookies[getGateCookieName(tree.slug)];
   const cookieValid = policy.hasPasscode
-    ? verifyPasscodeCookie(rawCookie, { treeId: tree.id, version: policy.version }, env)
+    ? verifyGateToken(rawCookie, { treeId: tree.id, version: Number(policy.version) || 1 }, env)
     : false;
 
   const unlocked = adminBypass || cookieValid;

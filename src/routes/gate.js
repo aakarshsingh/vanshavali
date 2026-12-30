@@ -3,11 +3,11 @@ const router = express.Router({ mergeParams: true });
 const { passcodeLimiter } = require('../middleware/rate-limit');
 const { loadGateState, PROTECTED_LABEL } = require('../middleware/passcode');
 const {
-  getPasscodePolicy,
+  loadGatePolicy,
   verifyVillagePasscode,
-  signPasscodeCookie,
-  setPasscodeCookie,
-  clearPasscodeCookie,
+  signGateToken,
+  setGateCookie,
+  clearGateCookie,
 } = require('../services/passcode');
 const { passcodeUnlockSchema, validateBody } = require('../validation/schemas');
 
@@ -46,13 +46,13 @@ router.get('/gate', async (req, res, next) => {
 // POST /api/v/:slug/unlock
 router.post('/unlock', passcodeLimiter, validateBody(passcodeUnlockSchema), async (req, res, next) => {
   try {
-    const policy = await getPasscodePolicy(req.tree.id);
+    const policy = await loadGatePolicy(req.tree.id);
     const valid = await verifyVillagePasscode(req.validatedBody.passcode, policy);
     if (!valid) {
       return res.status(401).json({ error: 'Invalid passcode' });
     }
-    const token = signPasscodeCookie({ treeId: req.tree.id, version: policy.version });
-    setPasscodeCookie(res, req.tree.slug, token);
+    const token = signGateToken({ treeId: req.tree.id, version: Number(policy.version) || 1 });
+    setGateCookie(res, req.tree.slug, token);
     return res.json({
       unlocked: true,
       view_unlocked: true,
@@ -65,7 +65,7 @@ router.post('/unlock', passcodeLimiter, validateBody(passcodeUnlockSchema), asyn
 
 // POST /api/v/:slug/lock
 router.post('/lock', (req, res) => {
-  clearPasscodeCookie(res, req.tree.slug);
+  clearGateCookie(res, req.tree.slug);
   res.json({ ok: true });
 });
 

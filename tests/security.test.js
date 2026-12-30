@@ -172,6 +172,7 @@ describe('Phase B2: DB-backed admin sessions and RBAC middleware', () => {
     const cookieName = getSessionCookieName();
 
     const app = express();
+    app.use(createRateLimiter({ windowMs: 60_000, limit: 100 }));
     app.use(cookieParser());
     app.use(createAttachAdmin(pool));
     app.get('/admin-only', requireAdmin, (req, res) => res.json({ user: req.admin.username }));
@@ -286,6 +287,7 @@ describe('Phase B2: security headers, cache-control, body limit, CSRF, and rate 
     await recordPending(pool, { tree_id: treeId, op_type: 'create', entity: 'person', payload: { name_en: 'B' }, client_token: token });
 
     const qApp = express();
+    qApp.use(createRateLimiter({ windowMs: 60_000, limit: 100 }));
     qApp.use(express.json());
     qApp.post('/queue', (req, res, next) => { req.tree = { id: treeId }; next(); },
       pendingQueueGuard({ db: pool, maxPendingPerVillage: 10, maxPendingPerToken: 2 }),

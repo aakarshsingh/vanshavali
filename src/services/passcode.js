@@ -7,14 +7,14 @@ const {
 } = require('../auth/credentials');
 const { withTransaction } = require('./mutations');
 
-const PASSCODE_TTL_SECONDS = 60 * 24 * 60 * 60;
-const PASSCODE_TTL_MS = PASSCODE_TTL_SECONDS * 1000;
+const GATE_COOKIE_TTL_SECONDS = 60 * 24 * 60 * 60;
+const GATE_COOKIE_TTL_MS = GATE_COOKIE_TTL_SECONDS * 1000;
 
-function getPasscodeCookieName(slug) {
+function getGateCookieName(slug) {
   return `vanshavali_vp_${slug}`;
 }
 
-function getPasscodeClearOptions(slug, env = process.env) {
+function getGateClearOptions(slug, env = process.env) {
   return {
     httpOnly: true,
     sameSite: 'strict',
@@ -23,37 +23,51 @@ function getPasscodeClearOptions(slug, env = process.env) {
   };
 }
 
-function getPasscodeCookieOptions(slug, env = process.env, ttlMs = PASSCODE_TTL_MS) {
+function getGateCookieOptions(slug, env = process.env, ttlMs = GATE_COOKIE_TTL_MS) {
   return {
-    ...getPasscodeClearOptions(slug, env),
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: env.NODE_ENV === 'production',
+    path: `/api/v/${slug}`,
     maxAge: ttlMs,
   };
 }
 
-function setPasscodeCookie(res, slug, token, env = process.env) {
-  res.cookie(getPasscodeCookieName(slug), token, getPasscodeCookieOptions(slug, env));
+function setGateCookie(res, slug, token, env = process.env) {
+  res.cookie(getGateCookieName(slug), token, {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: env.NODE_ENV === 'production',
+    path: `/api/v/${slug}`,
+    maxAge: GATE_COOKIE_TTL_MS,
+  });
 }
 
-function clearPasscodeCookie(res, slug, env = process.env) {
-  res.clearCookie(getPasscodeCookieName(slug), getPasscodeClearOptions(slug, env));
+function clearGateCookie(res, slug, env = process.env) {
+  res.clearCookie(getGateCookieName(slug), {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: env.NODE_ENV === 'production',
+    path: `/api/v/${slug}`,
+  });
 }
 
 function hmacSign(input, env = process.env) {
   return crypto.createHmac('sha256', getSessionSecret(env)).update(input).digest('base64url');
 }
 
-function signPasscodeCookie({ treeId, version }, env = process.env, ttlSeconds = PASSCODE_TTL_SECONDS) {
+function signGateToken({ treeId, version }, env = process.env, ttlSeconds = GATE_COOKIE_TTL_SECONDS) {
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(JSON.stringify({
-    tid: treeId,
-    v: version,
-    exp: now + ttlSeconds,
+    tid: String(treeId),
+    v: Number(version),
+    exp: now + Number(ttlSeconds),
   })).toString('base64url');
   const sig = hmacSign(`vp1.${body}`, env);
   return `vp1.${body}.${sig}`;
 }
 
-function verifyPasscodeCookie(rawToken, { treeId, version }, env = process.env) {
+function verifyGateToken(rawToken, { treeId, version }, env = process.env) {
   if (!rawToken || typeof rawToken !== 'string') return false;
   const parts = rawToken.split('.');
   if (parts.length !== 3 || parts[0] !== 'vp1') return false;
@@ -77,7 +91,7 @@ function verifyPasscodeCookie(rawToken, { treeId, version }, env = process.env) 
   }
 }
 
-async function getPasscodePolicy(treeId, { db = pool } = {}) {
+async function loadGatePolicy(treeId, { db = pool } = {}) {
   const { rows } = await db.query(
     `SELECT tree_id, passcode_hash, require_for_view, require_for_edit, passcode_version, updated_at
        FROM tree_passcode
@@ -179,16 +193,26 @@ async function updatePasscodePolicy(
 }
 
 module.exports = {
-  PASSCODE_TTL_SECONDS,
-  PASSCODE_TTL_MS,
-  getPasscodeCookieName,
-  getPasscodeClearOptions,
-  getPasscodeCookieOptions,
-  setPasscodeCookie,
-  clearPasscodeCookie,
-  signPasscodeCookie,
-  verifyPasscodeCookie,
-  getPasscodePolicy,
+  GATE_COOKIE_TTL_SECONDS,
+  GATE_COOKIE_TTL_MS,
+  PASSCODE_TTL_SECONDS: GATE_COOKIE_TTL_SECONDS,
+  PASSCODE_TTL_MS: GATE_COOKIE_TTL_MS,
+  getGateCookieName,
+  getGateClearOptions,
+  getGateCookieOptions,
+  setGateCookie,
+  clearGateCookie,
+  signGateToken,
+  verifyGateToken,
+  loadGatePolicy,
+  getPasscodeCookieName: getGateCookieName,
+  getPasscodeClearOptions: getGateClearOptions,
+  getPasscodeCookieOptions: getGateCookieOptions,
+  setPasscodeCookie: setGateCookie,
+  clearPasscodeCookie: clearGateCookie,
+  signPasscodeCookie: signGateToken,
+  verifyPasscodeCookie: verifyGateToken,
+  getPasscodePolicy: loadGatePolicy,
   verifyVillagePasscode,
   updatePasscodePolicy,
 };
