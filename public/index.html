@@ -7,33 +7,33 @@
   <link rel="stylesheet" href="/css/main.css" />
   <link rel="stylesheet" href="/css/sidebar.css" />
 </head>
-<body>
+<body class="locked">
 
   <div id="demo-banner" class="demo-banner" hidden></div>
 
   <header id="toolbar">
     <div class="toolbar-left">
-      <button id="btn-lang" class="toolbar-btn" title="Toggle language">
+      <button id="btn-lang" type="button" class="toolbar-btn" title="Toggle language" aria-label="Toggle language" data-i18n-title="lang_toggle_title" data-i18n-aria="lang_toggle_title">
         <i data-lucide="languages"></i>
         <span id="lang-label">EN</span>
       </button>
-      <button id="btn-help" class="toolbar-btn toolbar-desktop-only" title="Controls &amp; help">
+      <button id="btn-help" type="button" class="toolbar-btn toolbar-desktop-only" title="Controls &amp; help" aria-label="Controls &amp; help" data-i18n-title="help_title" data-i18n-aria="help_title">
         <i data-lucide="help-circle"></i>
       </button>
-      <button id="btn-history" class="toolbar-btn toolbar-desktop-only" title="Version history">
+      <button id="btn-history" type="button" class="toolbar-btn toolbar-desktop-only" title="Version history" aria-label="Version history" data-i18n-title="history_title" data-i18n-aria="history_title">
         <i data-lucide="history"></i>
       </button>
-      <button id="btn-lock" class="toolbar-btn" title="Locked — click to enable editing" aria-pressed="true">
+      <button id="btn-lock" type="button" class="toolbar-btn" title="Locked — click to enable editing" aria-label="Locked — click to enable editing" aria-pressed="true">
         <i data-lucide="lock"></i>
-        <span id="lock-label">Locked</span>
+        <span id="lock-label" data-i18n="lock_locked">Locked</span>
       </button>
-      <button id="btn-search-toggle" type="button" class="toolbar-btn toolbar-mobile-only" title="Search names" aria-label="Search names" aria-expanded="false">
+      <button id="btn-search-toggle" type="button" class="toolbar-btn toolbar-mobile-only" title="Search names" aria-label="Search names" aria-expanded="false" data-i18n-title="search_label" data-i18n-aria="search_label">
         <i data-lucide="search"></i>
       </button>
       <div id="search-wrap">
         <i data-lucide="search" class="search-icon"></i>
-        <input id="search-input" type="text" placeholder="Search names…" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false" />
-        <button id="btn-search-clear" type="button" class="search-clear-btn" aria-label="Clear search" hidden>
+        <input id="search-input" type="text" placeholder="Search names…" aria-label="Search names" data-i18n-placeholder="search_placeholder" data-i18n-aria="search_label" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false" />
+        <button id="btn-search-clear" type="button" class="search-clear-btn" aria-label="Clear search" data-i18n-aria="search_clear" hidden>
           <i data-lucide="x"></i>
         </button>
         <div id="search-results" hidden role="listbox"></div>
@@ -44,65 +44,74 @@
 
     <div class="toolbar-right">
       <div class="zoom-controls" aria-label="Zoom controls">
-        <button id="btn-zoom-in"  class="toolbar-btn" title="Zoom in" aria-label="Zoom in">
+        <button id="btn-zoom-in" type="button" class="toolbar-btn" title="Zoom in" aria-label="Zoom in" data-i18n-title="zoom_in" data-i18n-aria="zoom_in">
           <i data-lucide="zoom-in"></i>
         </button>
-        <button id="btn-zoom-out" class="toolbar-btn" title="Zoom out" aria-label="Zoom out">
+        <button id="btn-zoom-out" type="button" class="toolbar-btn" title="Zoom out" aria-label="Zoom out" data-i18n-title="zoom_out" data-i18n-aria="zoom_out">
           <i data-lucide="zoom-out"></i>
         </button>
-        <button id="btn-fit"      class="toolbar-btn" title="Fit to screen" aria-label="Fit to screen">
+        <button id="btn-fit" type="button" class="toolbar-btn" title="Fit to screen" aria-label="Fit to screen" data-i18n-title="fit_screen" data-i18n-aria="fit_screen">
           <i data-lucide="maximize-2"></i>
         </button>
       </div>
-      <button id="btn-minimap"  class="toolbar-btn toolbar-desktop-only" title="Toggle minimap" aria-pressed="false">
+      <button id="btn-minimap" type="button" class="toolbar-btn toolbar-desktop-only" title="Toggle minimap" aria-label="Toggle minimap" aria-pressed="false" data-i18n-title="minimap_title" data-i18n-aria="minimap_title">
         <i data-lucide="map"></i>
       </button>
-      <button id="btn-add-person" class="toolbar-btn toolbar-desktop-only" title="Add root person">
+      <button id="btn-add-person" type="button" class="toolbar-btn toolbar-desktop-only" title="Add person" aria-label="Add person" data-i18n-title="add_root_title" data-i18n-aria="add_root_title">
         <i data-lucide="user-plus"></i>
-        <span>Add</span>
+        <span data-i18n="add_short">Add</span>
       </button>
-      <button id="btn-export"   class="toolbar-btn toolbar-btn--primary toolbar-desktop-only" title="Export">
+      <button id="btn-export" type="button" class="toolbar-btn toolbar-btn--primary toolbar-desktop-only" title="Export" aria-label="Export" data-i18n-title="export_label" data-i18n-aria="export_label">
         <i data-lucide="download"></i>
-        <span>Export</span>
+        <span data-i18n="export_label">Export</span>
       </button>
       <div id="more-wrap" class="more-wrap toolbar-mobile-only">
-        <button id="btn-more" type="button" class="toolbar-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">
+        <button id="btn-more" type="button" class="toolbar-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" data-i18n-title="more_actions" data-i18n-aria="more_actions">
           <i data-lucide="more-vertical"></i>
         </button>
         <div id="more-menu" class="more-menu" role="menu" hidden>
           <button type="button" class="more-item" id="more-add" role="menuitem">
-            <i data-lucide="user-plus"></i><span>Add Person</span>
+            <i data-lucide="user-plus"></i><span data-i18n="add_person">Add Person</span>
           </button>
           <button type="button" class="more-item" id="more-history" role="menuitem">
-            <i data-lucide="history"></i><span>Version History</span>
+            <i data-lucide="history"></i><span data-i18n="history_heading">Version History</span>
           </button>
           <button type="button" class="more-item" id="more-minimap" role="menuitem" aria-pressed="false">
-            <i data-lucide="map"></i><span>Minimap</span>
+            <i data-lucide="map"></i><span data-i18n="minimap_label">Minimap</span>
           </button>
           <button type="button" class="more-item" id="more-help" role="menuitem">
-            <i data-lucide="help-circle"></i><span>Controls &amp; Help</span>
+            <i data-lucide="help-circle"></i><span data-i18n="help_heading">Controls &amp; Help</span>
           </button>
           <button type="button" class="more-item" id="more-export" role="menuitem">
-            <i data-lucide="download"></i><span>Export</span>
+            <i data-lucide="download"></i><span data-i18n="export_label">Export</span>
           </button>
         </div>
       </div>
     </div>
   </header>
 
+  <div id="error-banner" class="error-banner" role="alert" hidden>
+    <span id="error-banner-msg" data-i18n="error_load">Could not load the family tree. Check your connection and try again.</span>
+    <button type="button" id="btn-retry-load" class="error-retry-btn" data-i18n="retry">Retry</button>
+  </div>
+
   <main>
     <div id="tree-viewport">
+      <div id="tree-loading" class="tree-loading" role="status" aria-live="polite">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <span id="loading-text" data-i18n="loading_tree">Loading family tree…</span>
+      </div>
       <svg id="tree-svg" xmlns="http://www.w3.org/2000/svg" width="2000" height="1500">
-        <text id="empty-hint" x="1000" y="750" text-anchor="middle" class="empty-hint">
-          Right-click to add the first ancestor
+        <text id="empty-hint" x="1000" y="750" text-anchor="middle" class="empty-hint" data-i18n="empty_hint" hidden>
+          Unlock and click Add to add the first ancestor
         </text>
       </svg>
     </div>
 
-    <aside id="sidebar" aria-hidden="true">
+    <aside id="sidebar" aria-hidden="true" inert>
       <div class="sidebar-header">
         <h2 id="sidebar-title">Add Person</h2>
-        <button id="sidebar-close" class="icon-btn" title="Close">
+        <button id="sidebar-close" type="button" class="icon-btn" title="Close" aria-label="Close" data-i18n-title="close" data-i18n-aria="close">
           <i data-lucide="x"></i>
         </button>
       </div>
@@ -235,6 +244,8 @@
         </div>
       </form>
     </aside>
+
+    <div id="history-panel" hidden inert></div>
   </main>
 
   <div id="minimap" hidden>
@@ -242,26 +253,25 @@
     <div id="minimap-rect"></div>
   </div>
 
-  <div id="history-panel" hidden></div>
-
   <div id="bottom-sheet-backdrop" class="bottom-sheet-backdrop" hidden></div>
-  <section id="person-sheet" class="bottom-sheet" role="dialog" aria-modal="false" aria-labelledby="sheet-title" hidden></section>
+  <section id="person-sheet" class="bottom-sheet" role="dialog" aria-modal="false" aria-labelledby="sheet-title" hidden inert></section>
 
-  <div id="help-popover" hidden>
-    <h3>Controls</h3>
+  <div id="help-popover" role="dialog" aria-labelledby="help-heading" hidden>
+    <div class="help-head">
+      <h3 id="help-heading" data-i18n="help_heading">Controls &amp; Help</h3>
+      <button type="button" id="btn-help-close" class="icon-btn help-close" title="Close help" aria-label="Close help" data-i18n-title="help_close" data-i18n-aria="help_close">&times;</button>
+    </div>
     <ul>
-      <li><b>🔒 Lock</b> (toolbar) — tree is <b>locked</b> (view-only) by default; click to unlock and edit</li>
-      <li><b>Scroll</b> — pan &nbsp;·&nbsp; <b>Ctrl + Scroll</b> — zoom</li>
-      <li><b>Search</b> (toolbar) — find anyone by English or Hindi name</li>
-      <li><b>Hover a card (locked)</b> — highlights the lineage up to the root</li>
-      <li><b>−/+</b> at a card's base — collapse / expand that branch</li>
-      <li><b>Minimap</b> (bottom-right) — drag the box to pan large trees</li>
-      <li class="help-sep"><i>When unlocked:</i></li>
-      <li><b>Click a card</b> or hover <b>✎</b> — edit (each spouse has its own ✎)</li>
-      <li><b>+</b> (hover a card) — add a child</li>
-      <li><b>Right-click a card</b> — menu: add / edit / delete</li>
-      <li><b>Add</b> (toolbar) — add anyone, pick a parent from the dropdown</li>
-      <li>Tick <b>Married</b> to add a spouse; untick <b>Living</b> to record a death year</li>
+      <li data-i18n="help_lock">Lock (toolbar) — view-only by default; click or tap to unlock and edit</li>
+      <li data-i18n="help_pan_zoom">Pan &amp; Zoom — drag or scroll to pan; pinch on touchscreens or Ctrl + Scroll on desktop to zoom</li>
+      <li data-i18n="help_search">Search — find anyone by English or Hindi name</li>
+      <li data-i18n="help_inspect">Inspect — tap any card (or hover on desktop) to view details and highlight lineage to the root</li>
+      <li data-i18n="help_collapse">&minus; / + at a card&rsquo;s base — collapse or expand that branch</li>
+      <li data-i18n="help_minimap">Minimap — toggle and drag the box to move across large trees</li>
+      <li class="help-sep help-edit-only" hidden><i data-i18n="help_edit_heading">When unlocked:</i></li>
+      <li class="help-edit-only" data-i18n="help_edit_card" hidden>Tap a card (bottom sheet) or click / hover &#9998; on desktop — edit details or add a child</li>
+      <li class="help-edit-only" data-i18n="help_edit_menu" hidden>Right-click a card (desktop) or use Add (toolbar / &#8942; menu) — add, edit, or delete</li>
+      <li class="help-edit-only" data-i18n="help_edit_spouse" hidden>Tick Married to add a spouse; untick Living to record a death year</li>
     </ul>
   </div>
 
@@ -279,52 +289,52 @@
 
   <dialog id="export-dialog">
     <form method="dialog" id="export-form">
-      <h3>Export</h3>
+      <h3 data-i18n="export_heading">Export</h3>
       <fieldset>
-        <legend>Format</legend>
+        <legend data-i18n="export_format">Format</legend>
         <label class="radio-label">
-          <input type="radio" name="format" value="png" checked /> PNG
+          <input type="radio" name="format" value="png" checked /> <span>PNG</span>
         </label>
         <label class="radio-label">
-          <input type="radio" name="format" value="pdf" /> PDF
+          <input type="radio" name="format" value="pdf" /> <span>PDF</span>
         </label>
         <label class="radio-label">
-          <input type="radio" name="format" value="review" /> Review (A4 &mdash; tree + lists)
+          <input type="radio" name="format" value="review" /> <span data-i18n="export_review">Review (A4 &mdash; tree + lists)</span>
         </label>
       </fieldset>
       <fieldset id="fs-paper">
-        <legend>Page size (PDF)</legend>
+        <legend data-i18n="export_paper">Page size (PDF)</legend>
         <label class="radio-label">
-          <input type="radio" name="paper" value="a1" /> A1 (594 &times; 841 mm)
+          <input type="radio" name="paper" value="a1" /> <span>A1 (594 &times; 841 mm)</span>
         </label>
         <label class="radio-label">
-          <input type="radio" name="paper" value="a2" checked /> A2 (420 &times; 594 mm)
+          <input type="radio" name="paper" value="a2" checked /> <span>A2 (420 &times; 594 mm)</span>
         </label>
         <label class="radio-label">
-          <input type="radio" name="paper" value="a3" /> A3 (297 &times; 420 mm)
+          <input type="radio" name="paper" value="a3" /> <span>A3 (297 &times; 420 mm)</span>
         </label>
       </fieldset>
       <fieldset id="fs-orient">
-        <legend>Orientation (PDF)</legend>
+        <legend data-i18n="export_orient">Orientation (PDF)</legend>
         <label class="radio-label">
-          <input type="radio" name="orient" value="landscape" checked /> Landscape (wide)
+          <input type="radio" name="orient" value="landscape" checked /> <span data-i18n="export_landscape">Landscape (wide)</span>
         </label>
         <label class="radio-label">
-          <input type="radio" name="orient" value="portrait" /> Portrait (rotated 90&deg;)
+          <input type="radio" name="orient" value="portrait" /> <span data-i18n="export_portrait">Portrait (rotated 90&deg;)</span>
         </label>
       </fieldset>
       <fieldset id="fs-lang">
-        <legend>Language</legend>
+        <legend data-i18n="export_lang">Language</legend>
         <label class="radio-label">
-          <input type="radio" name="lang" value="en" checked /> English
+          <input type="radio" name="lang" value="en" checked /> <span data-i18n="export_lang_en">English</span>
         </label>
         <label class="radio-label">
-          <input type="radio" name="lang" value="hi" /> Hindi
+          <input type="radio" name="lang" value="hi" /> <span data-i18n="export_lang_hi">Hindi</span>
         </label>
       </fieldset>
       <div class="dialog-actions">
-        <button type="submit" id="btn-export-confirm" class="btn-primary">Export</button>
-        <button type="button" id="btn-export-cancel" class="btn-secondary">Cancel</button>
+        <button type="submit" id="btn-export-confirm" class="btn-primary" data-i18n="export_label">Export</button>
+        <button type="button" id="btn-export-cancel" class="btn-secondary" data-i18n="cancel">Cancel</button>
       </div>
     </form>
   </dialog>

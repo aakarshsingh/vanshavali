@@ -159,6 +159,68 @@ main {
   fill: var(--ink-faint);
   font-style: italic;
 }
+#empty-hint[hidden] { display: none !important; }
+
+/* ── Initial loading indicator & network-error banner ── */
+@keyframes treeSpin {
+  to { transform: rotate(360deg); }
+}
+
+#tree-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: rgba(253, 251, 247, 0.94);
+  color: var(--ink-muted);
+  font-family: 'Noto Sans Devanagari', Georgia, serif;
+  font-size: 0.95rem;
+}
+#tree-loading[hidden] { display: none; }
+
+.loading-spinner {
+  width: 28px;
+  height: 28px;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: treeSpin 0.8s linear infinite;
+}
+
+#error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  background: #f9ecea;
+  border-bottom: 1.5px solid var(--red-female);
+  color: var(--red-female);
+  font-family: 'Noto Sans Devanagari', Georgia, serif;
+  font-size: 0.88rem;
+  z-index: 105;
+}
+#error-banner[hidden] { display: none; }
+
+.error-retry-btn {
+  min-height: 36px;
+  padding: 6px 14px;
+  background: var(--red-female);
+  color: var(--cream);
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.error-retry-btn:hover { opacity: 0.9; }
+.error-retry-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* Era caption above the ancestor strip (set as a class so styling lives in CSS,
    not inline attributes — positional x/y stay on the element). */
@@ -218,7 +280,18 @@ main {
 
 #export-dialog fieldset {
   border: none;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#export-dialog .radio-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  line-height: 1.35;
 }
 
 /* Controls that don't apply to the chosen format are disabled + greyed out. */
@@ -405,14 +478,30 @@ main {
   line-height: 1.5;
 }
 #help-popover[hidden] { display: none; }
-#help-popover h3 {
-  font-size: 1rem;
+#help-popover .help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-bottom: 10px;
   border-bottom: 1px solid var(--border);
   padding-bottom: 6px;
 }
-#help-popover ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+#help-popover h3 {
+  font-size: 1rem;
+  margin: 0;
+}
+#help-popover .help-close {
+  min-width: 34px;
+  min-height: 34px;
+  font-size: 1.3rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+#help-popover ul { list-style: none; display: flex; flex-direction: column; gap: 7px; }
 #help-popover b { color: var(--ink); }
+body.locked #help-popover .help-edit-only { display: none; }
+#help-popover .help-edit-only[hidden] { display: none; }
 
 /* ── Minimap (R12) ─────────────────────────────────────────────────────── */
 #minimap {
@@ -770,21 +859,22 @@ body.locked #more-add { display: none; }
   color: var(--ink-muted);
 }
 
-/* ── Public version-history panel (2.12) — read-only side drawer ───────── */
+/* ── Public version-history panel (2.12) — docked below toolbar inside <main> ── */
 #history-panel {
-  position: fixed;
+  position: absolute;
   top: 0;
   right: 0;
-  height: 100%;
+  bottom: 0;
+  height: auto;
   width: 340px;
-  max-width: 90vw;
-  z-index: 200;
+  max-width: 92vw;
+  z-index: 150;
   display: flex;
   flex-direction: column;
   background: var(--cream);
   border-left: 2px solid var(--ink);
   box-shadow: -2px 0 16px rgba(26, 16, 8, 0.22);
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: 'Noto Sans Devanagari', Georgia, 'Times New Roman', serif;
   color: var(--ink);
 }
 #history-panel[hidden] { display: none; }

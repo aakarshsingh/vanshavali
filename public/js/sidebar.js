@@ -209,6 +209,8 @@ function resetForm(els) {
 }
 
 function openSidebar(els) {
+  els.sidebar.inert = false;
+  els.sidebar.removeAttribute('inert');
   els.sidebar.classList.add('open');
   els.sidebar.setAttribute('aria-hidden', 'false');
   els.nameEn.focus();
@@ -219,6 +221,8 @@ export function closeSidebar() {
   if (!els.sidebar) return;
   els.sidebar.classList.remove('open');
   els.sidebar.setAttribute('aria-hidden', 'true');
+  els.sidebar.inert = true;
+  els.sidebar.setAttribute('inert', '');
   sidebarMode = 'new';
   sidebarPersonId = null;
   sidebarOrigParentId = null;

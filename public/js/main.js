@@ -6,6 +6,9 @@ import { createOverlay } from './overlay.js';
 import { showViewGate, hideViewGate, promptEditUnlock } from './passcode-gate.js';
 import { initSidebar, closeSidebar, applyAdminTier } from './sidebar.js';
 import { initBottomSheet, closeBottomSheet } from './bottom-sheet.js';
+import { t, applyI18n, syncHelpVisibility, syncLockButton, formatSearchHint } from './i18n.js';
+
+export { syncHelpVisibility };
 
 let serverBase = { tree: null, persons: [], relationships: [] };
 let activeClient = null;
@@ -33,11 +36,24 @@ function clampPopover(el, anchorRect, alignRight = false) {
   el.style.top = `${Math.max(8, Math.min(rawTop, vh - h - 8))}px`;
 }
 
+const setLoading = (on) => { const el = document.getElementById('tree-loading'); if (el) el.hidden = !on; };
+const toggleErrorBanner = (visible, msg) => {
+  const banner = document.getElementById('error-banner');
+  const msgEl = document.getElementById('error-banner-msg');
+  if (visible && msgEl) msgEl.textContent = msg || t('error_load', getState().lang);
+  if (banner) banner.hidden = !visible;
+};
+const toggleEmptyHint = (visible) => {
+  const h = document.getElementById('empty-hint');
+  if (!h) return;
+  h.hidden = !visible;
+  if (visible) h.removeAttribute?.('hidden'); else h.setAttribute?.('hidden', '');
+  h.style.display = visible ? '' : 'none';
+};
+
 function handleStateRender(next, prev) {
   if (next.tree === prev.tree && next.persons === prev.persons && next.relationships === prev.relationships && next.lang === prev.lang) return;
-  window.renderTree?.(next);
-  window.__reapplyScale?.();
-  window.updateMinimap?.();
+  window.renderTree?.(next); window.__reapplyScale?.(); window.updateMinimap?.();
 }
 
 export function refreshWithOverlay() {
@@ -50,18 +66,17 @@ export function editTitle() {
   if (st.locked || !st.tree || typeof document === 'undefined' || !document.body) return;
   const hi = st.lang === 'hi';
   const field = hi ? 'title_hi' : 'title_en';
-
   let dlg = document.getElementById('title-edit-dialog');
   if (!dlg) { dlg = makeEl('dialog', 'passcode-dialog', undefined, { id: 'title-edit-dialog' }); document.body.appendChild(dlg); }
   dlg.textContent = '';
 
-  const label = `Edit Tree Title (${hi ? 'Hindi' : 'English'})`;
+  const label = t(hi ? 'edit_title_hi' : 'edit_title_en', st.lang);
   const form = makeEl('form', 'passcode-form');
   const input = makeEl('input', hi ? 'passcode-input devanagari' : 'passcode-input', undefined, { type: 'text', id: 'title-edit-input', maxLength: 120, value: st.tree[field] || '' });
   input.setAttribute('aria-label', label);
   const errEl = makeEl('div', 'form-error', undefined, { hidden: true });
-  const cancelBtn = makeEl('button', 'btn-secondary', 'Cancel', { type: 'button' });
-  const saveBtn = makeEl('button', 'btn-primary', 'Save', { type: 'submit' });
+  const cancelBtn = makeEl('button', 'btn-secondary', t('cancel', st.lang), { type: 'button' });
+  const saveBtn = makeEl('button', 'btn-primary', t('save', st.lang), { type: 'submit' });
   cancelBtn.addEventListener('click', () => dlg.close());
   const actions = makeEl('div', 'dialog-actions');
   actions.append(cancelBtn, saveBtn);
@@ -71,15 +86,14 @@ export function editTitle() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const nv = input.value.trim();
-    if (field === 'title_en' && !nv) { errEl.textContent = 'English title is required.'; errEl.hidden = false; return; }
+    if (field === 'title_en' && !nv) { errEl.textContent = t('title_required', st.lang); errEl.hidden = false; return; }
     if (nv === (st.tree[field] || '').trim()) { dlg.close(); return; }
-    errEl.hidden = true;
-    saveBtn.disabled = true;
+    errEl.hidden = true; saveBtn.disabled = true;
     try {
       const r = await window.mutate.updateTitle(field, nv);
       if (r && !r.pending && !r.noop && r.tree) setState({ tree: r.tree });
       dlg.close();
-    } catch (err) { errEl.textContent = err?.message || 'Title update failed.'; errEl.hidden = false; }
+    } catch (err) { errEl.textContent = err?.message || t('title_failed', st.lang); errEl.hidden = false; }
     finally { saveBtn.disabled = false; }
   });
   if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.show?.();
@@ -99,8 +113,6 @@ async function loadModerationState(client) {
   applyAdminTier(moderation);
   return moderation;
 }
-
-const toggleEmptyHint = (v) => { const h = document.getElementById('empty-hint'); if (h) h.style.display = v ? '' : 'none'; };
 
 function focusPerson(nameEn) {
   setTimeout(() => {
@@ -122,24 +134,57 @@ export function focusOnPerson(id) {
 
 async function loadTreeData(client) {
   await loadModerationState(client);
+  const data = await client.getTree();
+  serverBase = { tree: data.tree, persons: data.persons, relationships: data.relationships };
+  refreshWithOverlay();
+  toggleEmptyHint(data.persons.length === 0);
+  if (data.persons.length > 0) focusPerson();
+  if (activeOverlay && (await activeOverlay.reconcile(client))) refreshWithOverlay();
+}
+
+export async function loadVillage(client) {
+  const retryBtn = document.getElementById('btn-retry-load');
+  if (retryBtn) retryBtn.disabled = true;
+  setLoading(true); toggleErrorBanner(false); toggleEmptyHint(false);
   try {
-    const data = await client.getTree();
-    serverBase = { tree: data.tree, persons: data.persons, relationships: data.relationships };
-    refreshWithOverlay();
-    toggleEmptyHint(data.persons.length === 0);
-    if (data.persons.length > 0) focusPerson();
-    if (activeOverlay && (await activeOverlay.reconcile(client))) refreshWithOverlay();
-  } catch (err) { console.error('Failed to load tree:', err.message); toggleEmptyHint(true); }
+    const gate = await client.getGate();
+    setState({ gate: Object.freeze(gate) });
+    if (gate.locked === 'view') {
+      setLoading(false);
+      showViewGate({
+        label: gate.label || 'Protected Vanshavali',
+        onUnlock: async (passcode) => {
+          await client.unlock(passcode);
+          setState({ gate: Object.freeze(await client.getGate()) });
+          hideViewGate();
+          await loadVillage(client);
+        },
+      });
+      return true;
+    }
+    await loadTreeData(client);
+    setLoading(false);
+    return true;
+  } catch (err) {
+    console.error('Failed to load village:', err?.message || err);
+    setLoading(false); toggleEmptyHint(false); toggleErrorBanner(true);
+    return false;
+  } finally {
+    if (retryBtn) retryBtn.disabled = false;
+  }
 }
 
 function renderDemoBanner(client) {
   const banner = document.getElementById('demo-banner');
   if (!banner) return;
   if (!client.isMock) { banner.hidden = true; return; }
+  const lang = getState().lang;
   banner.textContent = '';
   const actions = makeEl('div', 'demo-banner-actions');
-  const adminLink = makeEl('a', 'demo-banner-link', 'Open Demo Admin', { href: '/mock/admin' });
-  const resetBtn = makeEl('button', 'demo-banner-btn', 'Reset Demo', { type: 'button', id: 'btn-reset-demo' });
+  const adminLink = makeEl('a', 'demo-banner-link', t('demo_admin_link', lang), { href: '/mock/admin' });
+  adminLink.setAttribute('data-i18n', 'demo_admin_link');
+  const resetBtn = makeEl('button', 'demo-banner-btn', t('demo_reset_btn', lang), { type: 'button', id: 'btn-reset-demo' });
+  resetBtn.setAttribute('data-i18n', 'demo_reset_btn');
   resetBtn.addEventListener('click', async () => {
     resetBtn.disabled = true;
     try {
@@ -147,28 +192,19 @@ function renderDemoBanner(client) {
       activeOverlay?.clear();
       serverBase = { tree: fresh.tree, persons: fresh.persons, relationships: fresh.relationships };
       await loadModerationState(client); refreshWithOverlay(); focusPerson();
-      activeOverlay?.toast('Demo reset to initial family');
+      activeOverlay?.toast(t('demo_reset_toast', getState().lang));
     } catch (err) { console.error('Demo reset failed:', err.message); }
     finally { resetBtn.disabled = false; }
   });
   actions.append(adminLink, resetBtn);
-  banner.append(makeEl('span', 'demo-banner-text', 'Demo mode · changes stay in your browser'), actions);
-  banner.hidden = false;
+  const textEl = makeEl('span', 'demo-banner-text', t('demo_banner_text', lang));
+  textEl.setAttribute('data-i18n', 'demo_banner_text');
+  banner.append(textEl, actions); banner.hidden = false;
 }
 
 function applyLock(locked) {
-  setState({ locked });
-  document.body.classList.toggle('locked', locked);
-  closeBottomSheet();
-  const btn = document.getElementById('btn-lock');
-  if (!btn) return;
-  btn.setAttribute('aria-pressed', String(locked));
-  btn.title = locked ? 'Locked — click to enable editing' : 'Editing — click to lock';
-  btn.textContent = '';
-  const icon = document.createElement('i');
-  icon.setAttribute('data-lucide', locked ? 'lock' : 'lock-open');
-  btn.append(icon, makeEl('span', '', locked ? 'Locked' : 'Editing', { id: 'lock-label' }));
-  window.lucide?.createIcons?.(btn);
+  setState({ locked }); document.body.classList.toggle('locked', locked);
+  closeBottomSheet(); syncHelpVisibility(locked); syncLockButton(locked, getState().lang);
 }
 
 function wireLock(client) {
@@ -191,14 +227,6 @@ function wireLock(client) {
     applyLock(false); applyAdminTier();
   });
   applyLock(true);
-}
-
-function buildSearchHint(person, personMap, parentOf) {
-  const parts = [];
-  if (person.spouse_en || person.spouse_hi) parts.push(`Spouse: ${person.spouse_en || person.spouse_hi}`);
-  const parent = parentOf[person.id] ? personMap[parentOf[person.id]] : null;
-  if (parent) parts.push(`Child of ${parent.name_en || parent.name_hi}`);
-  return parts.join(' · ');
 }
 
 export function wireSearch({ onSelect = focusOnPerson } = {}) {
@@ -236,28 +264,22 @@ export function wireSearch({ onSelect = focusOnPerson } = {}) {
     const q = input.value.trim().toLowerCase();
     if (clearBtn) clearBtn.hidden = !(input.value.length > 0 || toolbar?.classList.contains('search-expanded'));
     if (!q) { close(); return; }
-    const st = getState();
-    const persons = st.persons || [];
+    const { lang = 'en', persons = [], relationships = [] } = getState();
     const personMap = Object.fromEntries(persons.map((p) => [p.id, p]));
-    const parentOf = Object.fromEntries((st.relationships || []).map((r) => [r.child_id, r.parent_id]));
+    const parentOf = Object.fromEntries(relationships.map((r) => [r.child_id, r.parent_id]));
     const matches = persons.filter((p) => [p.name_en, p.name_hi, p.spouse_en, p.spouse_hi].some((v) => (v || '').toLowerCase().includes(q))).slice(0, 8);
-    results.textContent = '';
-    activeIdx = -1;
-    if (!matches.length) results.appendChild(makeEl('div', 'search-empty', 'No matches'));
+    results.textContent = ''; activeIdx = -1;
+    if (!matches.length) results.appendChild(makeEl('div', 'search-empty', t('search_empty', lang)));
     for (const p of matches) {
       const item = makeEl('div', 'search-item');
-      item.setAttribute('role', 'option');
-      item.setAttribute('aria-selected', 'false');
-      item.dataset.id = p.id;
+      item.setAttribute('role', 'option'); item.setAttribute('aria-selected', 'false'); item.dataset.id = p.id;
       item.appendChild(makeEl('span', 'search-name', p.name_en || '(unnamed)'));
       if (p.name_hi) item.appendChild(makeEl('span', 'hi', p.name_hi));
-      const hint = buildSearchHint(p, personMap, parentOf);
+      const hint = formatSearchHint(p, personMap, parentOf, lang);
       if (hint) item.appendChild(makeEl('span', 'search-hint', hint));
       results.appendChild(item);
     }
-    results.hidden = false;
-    input.setAttribute('aria-expanded', 'true');
-    clampDropdown();
+    results.hidden = false; input.setAttribute('aria-expanded', 'true'); clampDropdown();
   });
 
   clearBtn?.addEventListener('click', (e) => {
@@ -286,16 +308,19 @@ export function wireSearch({ onSelect = focusOnPerson } = {}) {
 export function wireHelp() {
   const btn = document.getElementById('btn-help');
   const pop = document.getElementById('help-popover');
+  const closeBtn = document.getElementById('btn-help-close');
   if (!btn || !pop) return;
+  const closeHelp = () => { pop.hidden = true; };
   const openHelp = (anchor) => {
-    if (!pop.hidden) { pop.hidden = true; return; }
-    pop.hidden = false;
+    if (!pop.hidden) { closeHelp(); return; }
+    syncHelpVisibility(getState().locked); pop.hidden = false;
     clampPopover(pop, anchor?.offsetWidth ? anchor.getBoundingClientRect() : null, false);
   };
   btn.addEventListener('click', (e) => { e.stopPropagation(); openHelp(btn); });
+  closeBtn?.addEventListener('click', (e) => { e.stopPropagation(); closeHelp(); });
   pop.__openFromAnchor = openHelp;
-  document.addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target) && !e.target.closest('#more-help')) pop.hidden = true; });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') pop.hidden = true; });
+  document.addEventListener('click', (e) => { if (!pop.hidden && !pop.contains(e.target) && !btn.contains(e.target) && !e.target.closest('#more-help')) closeHelp(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHelp(); });
 }
 
 function wireExportDialog() {
@@ -304,15 +329,14 @@ function wireExportDialog() {
   if (!exportBtn || !dialog) return;
   const sync = () => {
     const fmt = document.querySelector('#export-form [name="format"]:checked')?.value || 'png';
-    const setDis = (id, v) => { const el = document.getElementById(id); if (el) el.disabled = v; };
-    setDis('fs-paper', fmt !== 'pdf'); setDis('fs-orient', fmt !== 'pdf'); setDis('fs-lang', fmt === 'review');
+    for (const [id, v] of [['fs-paper', fmt !== 'pdf'], ['fs-orient', fmt !== 'pdf'], ['fs-lang', fmt === 'review']]) {
+      const el = document.getElementById(id); if (el) el.disabled = v;
+    }
   };
   document.querySelectorAll('#export-form [name="format"]').forEach((el) => el.addEventListener('change', sync));
   const openExport = (anchor) => {
     if (dialog.open) { dialog.close(); return; }
-    sync();
-    dialog.style.visibility = 'hidden';
-    dialog.show();
+    sync(); dialog.style.visibility = 'hidden'; dialog.show();
     clampPopover(dialog, anchor?.offsetWidth ? anchor.getBoundingClientRect() : null, true);
     dialog.style.visibility = '';
   };
@@ -334,18 +358,17 @@ export function wireMoreMenu() {
   if (!btn || !menu) return;
   const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
   btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const opening = menu.hidden;
-    menu.hidden = !opening;
+    e.stopPropagation(); const opening = menu.hidden; menu.hidden = !opening;
     btn.setAttribute('aria-expanded', String(opening));
     if (opening) clampPopover(menu, btn.getBoundingClientRect(), true);
   });
-  const bind = (id, fn) => document.getElementById(id)?.addEventListener('click', (e) => { e.stopPropagation(); close(); fn(); });
-  bind('more-add', () => window.openNew?.(null));
-  bind('more-history', () => document.getElementById('btn-history')?.click());
-  bind('more-minimap', () => document.getElementById('btn-minimap')?.click());
-  bind('more-help', () => document.getElementById('help-popover')?.__openFromAnchor?.(btn));
-  bind('more-export', () => document.getElementById('export-dialog')?.__openFromAnchor?.(btn));
+  for (const [id, fn] of [
+    ['more-add', () => window.openNew?.(null)],
+    ['more-history', () => document.getElementById('btn-history')?.click()],
+    ['more-minimap', () => document.getElementById('btn-minimap')?.click()],
+    ['more-help', () => document.getElementById('help-popover')?.__openFromAnchor?.(btn)],
+    ['more-export', () => document.getElementById('export-dialog')?.__openFromAnchor?.(btn)],
+  ]) document.getElementById(id)?.addEventListener('click', (e) => { e.stopPropagation(); close(); fn(); });
   document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) close(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
 }
@@ -357,35 +380,17 @@ async function init() {
   Object.assign(window, { api: activeClient, overlay: activeOverlay, setState, refreshWithOverlay, editTitle, focusOnPerson });
   subscribe(handleStateRender);
   setState({ slug, isMock: activeClient.isMock, client: activeClient });
-  renderDemoBanner(activeClient);
-  initSidebar({ client: activeClient });
-  initBottomSheet();
+  renderDemoBanner(activeClient); initSidebar({ client: activeClient }); initBottomSheet();
   document.getElementById('btn-lang')?.addEventListener('click', () => {
     const newLang = getState().lang === 'en' ? 'hi' : 'en';
-    setState({ lang: newLang });
-    const lbl = document.getElementById('lang-label');
-    if (lbl) lbl.textContent = newLang.toUpperCase();
+    setState({ lang: newLang }); applyI18n(newLang);
+    syncLockButton(getState().locked, newLang); window.historyPanel?.refreshLang?.();
   });
+  document.getElementById('btn-retry-load')?.addEventListener('click', () => loadVillage(activeClient));
   document.getElementById('tree-viewport')?.addEventListener('click', () => { closeSidebar(); closeBottomSheet(); });
+  applyI18n(getState().lang);
   wireExportDialog(); wireHelp(); wireMoreMenu(); wireLock(activeClient); wireSearch();
-  try {
-    const gate = await activeClient.getGate();
-    setState({ gate: Object.freeze(gate) });
-    if (gate.locked === 'view') {
-      showViewGate({
-        label: gate.label || 'Protected Vanshavali',
-        onUnlock: async (passcode) => {
-          await activeClient.unlock(passcode);
-          setState({ gate: Object.freeze(await activeClient.getGate()) });
-          hideViewGate();
-          await loadTreeData(activeClient);
-        },
-      });
-      return;
-    }
-  } catch (err) { console.error('Gate check failed:', err.message); }
-  await loadTreeData(activeClient);
+  await loadVillage(activeClient);
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-else init();
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

@@ -81,6 +81,8 @@ export function closeBottomSheet() {
   if (sheet) {
     sheet.hidden = true;
     sheet.classList.remove('open');
+    sheet.inert = true;
+    sheet.setAttribute('inert', '');
   }
   if (backdrop) backdrop.hidden = true;
   activePersonId = null;
@@ -246,6 +248,8 @@ export function openBottomSheet(personId) {
 
   const backdrop = document.getElementById('bottom-sheet-backdrop');
   if (backdrop) backdrop.hidden = false;
+  sheet.inert = false;
+  sheet.removeAttribute('inert');
   sheet.hidden = false;
   sheet.classList.add('open');
   highlightLineage(personId);
