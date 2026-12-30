@@ -1,10 +1,16 @@
 require('dotenv').config({ quiet: true }); // load .env into process.env (no-op if absent)
-const express = require('express');
+const fs = require('fs');
 const path = require('path');
+const express = require('express');
 const cookieParser = require('cookie-parser');
 const pool = require('./src/db/client');
 const { mapDbError } = require('./src/db/errors');
+const { applySecurityMiddleware } = require('./src/middleware/security');
+const { apiLimiter } = require('./src/middleware/rate-limit');
 const { attachAdmin } = require('./src/middleware/auth');
+const { resolveVillage, isValidVillageSlug } = require('./src/middleware/village');
+const superRouter = require('./src/routes/super');
+const gateRouter = require('./src/routes/gate');
 const authRouter = require('./src/routes/auth');
 const settingsRouter = require('./src/routes/settings');
 const changesRouter = require('./src/routes/changes');
@@ -18,28 +24,69 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const SHUTDOWN_TIMEOUT_MS = 10000;
 
-app.use(express.json());
-// Express 5 leaves req.body undefined when a request has no body (e.g. DELETE).
-app.use((req, res, next) => {
-  req.body ??= {};
-  next();
-});
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const INDEX_HTML = path.join(PUBLIC_DIR, 'index.html');
+const ADMIN_HTML = path.join(PUBLIC_DIR, 'admin.html');
+const SUPER_ADMIN_HTML = path.join(PUBLIC_DIR, 'super-admin.html');
+
+applySecurityMiddleware(app);
 app.use(cookieParser());
-app.use(attachAdmin); // sets req.admin (or null) for every request before routers
-app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.use('/api/auth', authRouter);
-app.use('/api/settings', settingsRouter);
-app.use('/api/changes', changesRouter);
-app.use('/api/tree', treeRouter);
-app.use('/api/persons', personsRouter);
-app.use('/api/relationships', relationshipsRouter);
-app.use('/api/lineage', lineageRouter);
-app.use('/api/transliterate', transliterateRouter);
+// Rate limit every /api route BEFORE session DB lookup (attachAdmin) and handlers.
+app.use('/api', apiLimiter, attachAdmin);
+
+app.use('/api/super', superRouter);
+
+const villageRouter = express.Router({ mergeParams: true });
+villageRouter.use('/', gateRouter);
+villageRouter.use('/auth', authRouter);
+villageRouter.use('/settings', settingsRouter);
+villageRouter.use('/changes', changesRouter);
+villageRouter.use('/tree', treeRouter);
+villageRouter.use('/persons', personsRouter);
+villageRouter.use('/relationships', relationshipsRouter);
+villageRouter.use('/lineage', lineageRouter);
+villageRouter.use('/transliterate', transliterateRouter);
+
+app.use('/api/v/:slug', resolveVillage, villageRouter);
+
+// Unmatched /api paths return JSON 404 rather than HTML.
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
+// Page routing: `/` redirects to `/mock` without exposing a village directory.
+app.get('/', (req, res) => {
+  res.redirect(302, '/mock');
+});
+
+app.use(express.static(PUBLIC_DIR, { index: false }));
+
+app.get('/admin', (req, res) => {
+  res.sendFile(fs.existsSync(SUPER_ADMIN_HTML) ? SUPER_ADMIN_HTML : ADMIN_HTML);
+});
+
+app.get('/mock', (req, res) => {
+  res.sendFile(INDEX_HTML);
+});
+
+app.get('/mock/admin', (req, res) => {
+  res.sendFile(ADMIN_HTML);
+});
+
+app.get('/:slug/admin', (req, res, next) => {
+  if (!isValidVillageSlug(req.params.slug)) return next();
+  return res.sendFile(ADMIN_HTML);
+});
+
+app.get('/:slug', (req, res, next) => {
+  if (!isValidVillageSlug(req.params.slug)) return next();
+  return res.sendFile(INDEX_HTML);
+});
 
 // Must stay last. Express 5's default handler logs the whole error, and JSON
 // parse errors carry the raw body (and quote it in their message), which could

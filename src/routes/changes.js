@@ -1,318 +1,357 @@
 const express = require('express');
-const router = express.Router();
+const router = express.Router({ mergeParams: true });
 const pool = require('../db/client');
-const { requireAdmin } = require('../middleware/auth');
-const { requireUUID } = require('../middleware/validate');
-const { applyChange, withTransaction } = require('../services/mutations');
-const { recordPending, recordApplied, summarize } = require('../services/changelog');
-const { pickPublicFields } = require('../lib/public-fields');
-const { serializePerson, ALWAYS_PRIVATE } = require('../serializers/person');
+const { requireVillageAdmin } = require('../middleware/auth');
+const { isVillageAdminUser, requireViewAccess, requireEditAccess } = require('../middleware/passcode');
+const { mutationLimiter, pendingQueueGuard } = require('../middleware/rate-limit');
+const {
+  withTransaction,
+  changedKeys,
+  approveChangeRequest,
+  revertChangeRequest,
+} = require('../services/mutations');
+const { recordPending, redactPublicHistoryEntry } = require('../services/changelog');
+const { pickPublicFields, assertPublicPersonWriteAllowed } = require('../lib/public-fields');
+const {
+  uuidSchema,
+  clientTokenSchema,
+  changeCreateSchema,
+  paginationQuerySchema,
+  validateApprovePayload,
+  formatZodError,
+  validateBody,
+  validateQuery,
+} = require('../validation/schemas');
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_OPS = ['create', 'update', 'delete'];
-const VALID_ENTITIES = ['person', 'relationship', 'tree'];
-const YEAR_FIELDS = ['birth_year', 'death_year', 'spouse_birth_year', 'spouse_death_year'];
+const MINE_MAX_ROWS = 100;
 
-function validateChange({ op_type, entity, target_id, payload }) {
-  if (!VALID_OPS.includes(op_type)) return 'op_type must be one of create, update, delete';
-  if (!VALID_ENTITIES.includes(entity)) return 'entity must be one of person, relationship, tree';
-  if ((op_type === 'update' || op_type === 'delete') && (!target_id || !UUID_RE.test(target_id))) {
-    return 'target_id must be a valid UUID for update/delete';
+function resolveClientToken(req, bodyToken) {
+  const headerVal = req.get('x-client-token');
+  if (headerVal !== undefined && headerVal !== '') {
+    const parsed = clientTokenSchema.safeParse(headerVal);
+    if (!parsed.success) return { error: 'Invalid X-Client-Token header' };
+    return { token: parsed.data };
   }
-  const p = payload || {};
-  if (entity === 'person' && op_type === 'create') {
-    if (!p.name_en || typeof p.name_en !== 'string' || !p.name_en.trim()) {
-      return 'name_en is required';
-    }
-  }
-  if (entity === 'person') {
-    for (const f of YEAR_FIELDS) {
-      const v = p[f];
-      if (v !== undefined && v !== null && v !== '') {
-        const y = parseInt(v, 10);
-        if (isNaN(y) || y < 1000 || y > 2100) return `${f} must be between 1000 and 2100`;
-      }
-    }
-  }
-  if (entity === 'relationship' && op_type === 'create') {
-    if (!p.parent_id || !UUID_RE.test(p.parent_id)) return 'parent_id must be a valid UUID';
-    if (!p.child_id || !UUID_RE.test(p.child_id)) return 'child_id must be a valid UUID';
-  }
-  return null;
+  return { token: bodyToken || null };
 }
 
-async function getChange(id) {
-  const { rows } = await pool.query('SELECT * FROM change_request WHERE id = $1', [id]);
-  return rows[0] || null;
+function encodeCursor(ts, id) {
+  return ts && id ? `${new Date(ts).toISOString()}|${id}` : null;
 }
 
-// No-op guard (Phase 2.24): return only the payload keys that differ from the
-// current record. Mirrors persons.js — '' normalises to null and values compare
-// as strings. An empty result means a no-op edit that must not enter the queue.
-function changedKeys(current, payload) {
-  const norm = (v) => (v === '' || v === null || v === undefined ? null : v);
-  const out = {};
-  for (const k of Object.keys(payload || {})) {
-    let incoming = payload[k];
-    if (k === 'name_en' && typeof incoming === 'string') incoming = incoming.trim();
-    const a = norm(incoming);
-    const b = norm(current[k]);
-    if (a === null && b === null) continue;
-    if (a === null || b === null || String(a) !== String(b)) out[k] = payload[k];
+function decodeCursor(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const idx = raw.lastIndexOf('|');
+  if (idx <= 0) return null;
+  const parsedTime = Date.parse(raw.slice(0, idx));
+  const parsedId = uuidSchema.safeParse(raw.slice(idx + 1));
+  if (Number.isNaN(parsedTime) || !parsedId.success) return null;
+  return { ts: new Date(parsedTime).toISOString(), id: parsedId.data };
+}
+
+function makeHttpError(code, status, message) {
+  const err = new Error(message);
+  err.code = code;
+  err.status = status;
+  return err;
+}
+
+function parseUuidParam(req, res) {
+  const parsed = uuidSchema.safeParse(req.params.id);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid change id' });
+    return null;
   }
-  return out;
+  return parsed.data;
 }
 
-// Inverse of an applied change, used by revert. Writes via applyChange.
-async function revertChange(client, cr) {
-  const before = cr.before_snapshot || {};
-  const after = cr.after_snapshot || {};
-  if (cr.op_type === 'create') {
-    if (cr.entity === 'person' && after.person) {
-      await applyChange(client, { op_type: 'delete', entity: 'person', target_id: after.person.id });
-    } else if (cr.entity === 'relationship' && after.relationship) {
-      await applyChange(client, { op_type: 'delete', entity: 'relationship', target_id: after.relationship.id });
-    }
-  } else if (cr.op_type === 'update') {
-    await applyChange(client, { op_type: 'update', entity: cr.entity, target_id: cr.target_id, payload: before });
-  } else if (cr.op_type === 'delete') {
-    if (cr.entity === 'person' && before.person) {
-      await applyChange(client, { op_type: 'create', entity: 'person', payload: { ...before.person } });
-      for (const rel of before.relationships || []) {
-        await applyChange(client, { op_type: 'create', entity: 'relationship', payload: { ...rel } });
-      }
-    } else if (cr.entity === 'relationship' && before.relationship) {
-      await applyChange(client, { op_type: 'create', entity: 'relationship', payload: { ...before.relationship } });
-    }
+async function sanitizeChangeSubmission(tree, isAdmin, { op_type, entity, target_id, payload }) {
+  let safePayload = payload || {};
+  if (!isAdmin && entity === 'tree') {
+    const filtered = {};
+    if (safePayload.title_en !== undefined) filtered.title_en = safePayload.title_en;
+    if (safePayload.title_hi !== undefined) filtered.title_hi = safePayload.title_hi;
+    return { payload: filtered };
   }
-}
 
-const INVERSE_OP = { create: 'delete', delete: 'create', update: 'update' };
+  if (entity === 'person' && op_type === 'update' && target_id) {
+    const curRes = await pool.query('SELECT * FROM person WHERE id = $1 AND tree_id = $2', [target_id, tree.id]);
+    const current = curRes.rows[0];
+    if (!current) throw makeHttpError('NOT_FOUND', 404, 'Person not found');
 
-// Public: submit a pending change (anonymous contributor under moderation).
-router.post('/', async (req, res) => {
-  const { op_type, entity, target_id, payload, client_token, submitter_note } = req.body;
-  const invalid = validateChange({ op_type, entity, target_id, payload });
-  if (invalid) return res.status(400).json({ error: invalid });
-  try {
-    // Defence in depth: a non-admin person submission can only queue whitelisted
-    // fields — a crafted payload can't smuggle detail fields (notes, hide flags)
-    // into the review queue. Deceased year/life-status fields are permitted only
-    // while the tree's show-years-deceased toggle is ON (same single tree read
-    // also yields tree_id). parent_id is structural, kept for add-child.
-    const treeRow = (await pool.query('SELECT id, show_years_deceased FROM tree LIMIT 1')).rows[0] || {};
-    let safePayload = payload;
-    if (!req.admin && entity === 'person') {
-      safePayload = pickPublicFields(payload, { allowDeceasedYears: treeRow.show_years_deceased === true });
-      if (payload && payload.parent_id !== undefined) safePayload.parent_id = payload.parent_id;
+    if (!isAdmin) {
+      assertPublicPersonWriteAllowed(safePayload, current);
+      const picked = pickPublicFields(safePayload, {
+        allowDeceasedYears: tree.show_years_deceased === true,
+        allowLivingBirthYear: tree.show_birth_year_living === true,
+        existingPerson: current,
+        isCreate: false,
+      });
+      if (safePayload.parent_id !== undefined) picked.parent_id = safePayload.parent_id;
+      safePayload = picked;
     }
-    // No-op guard: a person edit that matches the current record never enters the
-    // queue. Diff against the live row and bail out before inserting.
-    if (entity === 'person' && op_type === 'update' && target_id) {
-      const { rows } = await pool.query('SELECT * FROM person WHERE id = $1', [target_id]);
-      if (rows[0]) {
-        safePayload = changedKeys(rows[0], safePayload);
-        if (Object.keys(safePayload).length === 0) {
-          return res.status(200).json({ status: 'noop' });
-        }
-      }
-    }
-    const row = await recordPending(null, {
-      tree_id: treeRow.id || null, op_type, entity, target_id, payload: safePayload, client_token, submitter_note,
+
+    const { parent_id: proposedParent, ...fieldPayload } = safePayload;
+    const diff = changedKeys(current, fieldPayload);
+    if (proposedParent !== undefined) diff.parent_id = proposedParent;
+    if (Object.keys(diff).length === 0) return { noop: true };
+    return { payload: diff };
+  }
+
+  if (!isAdmin && entity === 'person' && op_type === 'create') {
+    const picked = pickPublicFields(safePayload, {
+      allowDeceasedYears: tree.show_years_deceased === true,
+      allowLivingBirthYear: tree.show_birth_year_living === true,
+      isCreate: true,
     });
-    res.status(201).json({ id: row.id, status: row.status });
-  } catch (err) {
-    console.error('POST /api/changes error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    if (safePayload.parent_id !== undefined) picked.parent_id = safePayload.parent_id;
+    return { payload: picked };
   }
-});
 
-// Admin: the review queue (default pending), newest first.
-router.get('/', requireAdmin, async (req, res) => {
-  const status = req.query.status || 'pending';
+  if (op_type === 'delete' && target_id && (entity === 'person' || entity === 'relationship')) {
+    const table = entity === 'person' ? 'person' : 'relationship';
+    const exists = await pool.query(`SELECT id FROM ${table} WHERE id = $1 AND tree_id = $2`, [target_id, tree.id]);
+    if (!exists.rows[0]) throw makeHttpError('NOT_FOUND', 404, `${entity} not found`);
+  }
+  return { payload: safePayload };
+}
+
+// POST /api/v/:slug/changes — submit a pending change
+router.post(
+  '/',
+  mutationLimiter,
+  requireEditAccess,
+  pendingQueueGuard(),
+  validateBody(changeCreateSchema),
+  async (req, res, next) => {
+    const tree = req.tree;
+    const { op_type, entity, target_id, payload, client_token, submitter_note } = req.validatedBody;
+    const tokenRes = resolveClientToken(req, client_token);
+    if (tokenRes.error) return res.status(400).json({ error: tokenRes.error });
+
+    try {
+      const isAdmin = await isVillageAdminUser(req);
+      const checked = await sanitizeChangeSubmission(tree, isAdmin, { op_type, entity, target_id, payload });
+      if (checked.noop) return res.status(200).json({ status: 'noop' });
+
+      const row = await recordPending(null, {
+        tree_id: tree.id,
+        op_type,
+        entity,
+        target_id: target_id || null,
+        payload: checked.payload,
+        client_token: tokenRes.token,
+        submitter_note,
+      });
+      return res.status(201).json({ id: row.id, status: row.status });
+    } catch (err) {
+      if (err.code === 'FORBIDDEN_FIELD') return res.status(403).json({ error: err.message });
+      if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
+      return next(err);
+    }
+  }
+);
+
+// GET /api/v/:slug/changes — admin paginated review queue / history
+router.get('/', requireVillageAdmin, validateQuery(paginationQuerySchema), async (req, res, next) => {
+  const { limit, cursor, status = 'pending' } = req.validatedQuery;
+  const decoded = cursor ? decodeCursor(cursor) : null;
+  if (cursor && !decoded) return res.status(400).json({ error: 'Invalid cursor' });
+
   try {
+    const params = [req.tree.id, status];
+    let cursorSql = '';
+    if (decoded) {
+      params.push(decoded.ts, decoded.id);
+      cursorSql = 'AND (cr.submitted_at < $3 OR (cr.submitted_at = $3 AND cr.id < $4))';
+    }
+    params.push(limit + 1);
+
     const { rows } = await pool.query(
-      'SELECT * FROM change_request WHERE status = $1 ORDER BY submitted_at DESC',
-      [status]
+      `SELECT cr.*, u.username AS resolved_by_username
+         FROM change_request cr
+         LEFT JOIN admin_user u ON u.id = cr.resolved_by
+        WHERE cr.tree_id = $1 AND cr.status = $2 ${cursorSql}
+        ORDER BY cr.submitted_at DESC, cr.id DESC
+        LIMIT $${params.length}`,
+      params
     );
-    res.json(rows);
+
+    const hasMore = rows.length > limit;
+    const items = hasMore ? rows.slice(0, limit) : rows;
+    const last = hasMore ? items[items.length - 1] : null;
+    return res.json({ items, next_cursor: last ? encodeCursor(last.submitted_at, last.id) : null });
   } catch (err) {
-    console.error('GET /api/changes error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
-// A public identifier so the history panel can always label WHO changed —
-// names are public regardless of any year toggle.
-function identityOf(p) {
-  return { name_en: (p && p.name_en) || null, name_hi: (p && p.name_hi) || null };
-}
+// GET /api/v/:slug/changes/applied — public paginated redacted history
+router.get('/applied', requireViewAccess, validateQuery(paginationQuerySchema), async (req, res, next) => {
+  const { limit, cursor } = req.validatedQuery;
+  const decoded = cursor ? decodeCursor(cursor) : null;
+  if (cursor && !decoded) return res.status(400).json({ error: 'Invalid cursor' });
 
-// Which year keys in a person diff must be withheld from the PUBLIC history,
-// mirroring the serializer's life-status rule (person + spouse judged
-// separately, since only one half may be deceased). A living person never
-// exposes a death year; a deceased person's years need showYearsDeceased.
-function hiddenYearKeys(flat, { showYearsDeceased, showBirthYearLiving }) {
-  const hidden = [];
-  if (flat.deceased) { if (!showYearsDeceased) hidden.push('birth_year', 'death_year'); }
-  else { if (!showBirthYearLiving) hidden.push('birth_year'); hidden.push('death_year'); }
-  if (flat.spouse_deceased) { if (!showYearsDeceased) hidden.push('spouse_birth_year', 'spouse_death_year'); }
-  else { if (!showBirthYearLiving) hidden.push('spouse_birth_year'); hidden.push('spouse_death_year'); }
-  return hidden;
-}
-
-// Build the PUBLIC summary for one resolved row: always carries a name identity,
-// and never leaks a private field or hidden year (create/delete run through the
-// serializer; an update's diff has the same keys stripped here).
-function publicSummary(r, yearOpts) {
-  const before = r.before_snapshot;
-  const after = r.after_snapshot;
-  const summary = summarize(before, after);
-  if (r.entity !== 'person') return summary;
-  if (summary.type === 'create') {
-    const person = (after && after.person) || after || {};
-    const pub = serializePerson(person, yearOpts);
-    return { type: 'create', after: { person: pub }, identity: identityOf(pub) };
-  }
-  if (summary.type === 'delete') {
-    const person = (before && before.person) || before || {};
-    const pub = serializePerson(person, yearOpts);
-    return { type: 'delete', before: { person: pub }, identity: identityOf(pub) };
-  }
-  // update: before/after are flat person rows; gate the changed-field diff.
-  const flat = after || before || {};
-  const changed = { ...(summary.changed || {}) };
-  for (const k of [...ALWAYS_PRIVATE, ...hiddenYearKeys(flat, yearOpts)]) delete changed[k];
-  return { type: 'update', changed, identity: identityOf(flat) };
-}
-
-// Public: anonymized history (applied + reverted), with a compact diff summary.
-router.get('/applied', async (req, res) => {
   try {
-    const t = await pool.query('SELECT show_years_deceased, show_birth_year_living FROM tree LIMIT 1');
-    const yearOpts = {
-      showYearsDeceased: !!(t.rows[0] && t.rows[0].show_years_deceased === true),
-      showBirthYearLiving: !!(t.rows[0] && t.rows[0].show_birth_year_living === true),
-    };
+    const params = [req.tree.id];
+    let cursorSql = '';
+    if (decoded) {
+      params.push(decoded.ts, decoded.id);
+      cursorSql = 'AND (resolved_at < $2 OR (resolved_at = $2 AND id < $3))';
+    }
+    params.push(limit + 1);
+
     const { rows } = await pool.query(
-      `SELECT id, op_type, entity, target_id, before_snapshot, after_snapshot, status, submitted_at, resolved_at
+      `SELECT id, op_type, entity, target_id, before_snapshot, after_snapshot,
+              status, submitted_at, resolved_at
          FROM change_request
-        WHERE status IN ('applied', 'reverted')
-        ORDER BY resolved_at DESC NULLS LAST`
+        WHERE tree_id = $1 AND status IN ('applied', 'reverted') ${cursorSql}
+        ORDER BY resolved_at DESC, id DESC
+        LIMIT $${params.length}`,
+      params
     );
-    const history = rows.map((r) => ({
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const personIds = Array.from(new Set(
+      pageRows.filter((r) => r.entity === 'person' && r.target_id).map((r) => r.target_id)
+    ));
+    const livePersonMap = new Map();
+    if (personIds.length > 0) {
+      const ph = personIds.map((_, i) => `$${i + 2}`).join(', ');
+      const liveRes = await pool.query(
+        `SELECT id, name_en, name_hi, deceased, spouse_deceased FROM person WHERE tree_id = $1 AND id IN (${ph})`,
+        [req.tree.id, ...personIds]
+      );
+      for (const p of liveRes.rows) livePersonMap.set(p.id, p);
+    }
+
+    const yearOpts = {
+      showYearsDeceased: req.tree.show_years_deceased === true,
+      showBirthYearLiving: req.tree.show_birth_year_living === true,
+    };
+    const items = pageRows.map((r) => ({
       id: r.id,
       op_type: r.op_type,
       entity: r.entity,
       status: r.status,
       resolved_at: r.resolved_at,
-      summary: publicSummary(r, yearOpts),
+      summary: redactPublicHistoryEntry(r, {
+        livePerson: r.target_id ? livePersonMap.get(r.target_id) || null : null,
+        ...yearOpts,
+      }),
     }));
-    res.json(history);
+
+    const last = hasMore ? pageRows[pageRows.length - 1] : null;
+    return res.json({ items, next_cursor: last ? encodeCursor(last.resolved_at || last.submitted_at, last.id) : null });
   } catch (err) {
-    console.error('GET /api/changes/applied error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
-// Public: a contributor's own submissions, by client_token.
-router.get('/mine', async (req, res) => {
-  const token = req.query.token;
-  if (!token) return res.status(400).json({ error: 'token is required' });
+// GET /api/v/:slug/changes/mine — contributor's own submissions by X-Client-Token
+router.get('/mine', requireViewAccess, async (req, res, next) => {
+  const parsed = clientTokenSchema.safeParse(req.get('x-client-token') || req.query.token);
+  if (!parsed.success) return res.status(400).json({ error: 'Valid client token is required' });
   try {
     const { rows } = await pool.query(
       `SELECT id, op_type, entity, target_id, status, submitted_at, resolved_at
-         FROM change_request WHERE client_token = $1 ORDER BY submitted_at DESC`,
-      [token]
+         FROM change_request
+        WHERE tree_id = $1 AND client_token = $2
+        ORDER BY submitted_at DESC, id DESC
+        LIMIT $3`,
+      [req.tree.id, parsed.data, MINE_MAX_ROWS]
     );
-    res.json(rows);
+    return res.json({ items: rows });
   } catch (err) {
-    console.error('GET /api/changes/mine error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    return next(err);
   }
 });
 
-// Admin: approve a pending change (optionally with an edited payload) and apply it.
-router.post('/:id/approve', requireAdmin, requireUUID('id'), async (req, res) => {
-  const { id } = req.params;
+// POST /api/v/:slug/changes/:id/approve — admin approves pending change (optional Zod-validated edited payload)
+router.post('/:id/approve', requireVillageAdmin, async (req, res, next) => {
+  const id = parseUuidParam(req, res);
+  if (!id) return;
+  const hasEditedPayload = req.body && req.body.payload !== undefined;
+
   try {
-    const cr = await getChange(id);
-    if (!cr) return res.status(404).json({ error: 'change not found' });
-    if (cr.status !== 'pending') return res.status(409).json({ error: 'change is not pending' });
+    const result = await withTransaction(async (client) => {
+      let editedPayload;
+      if (hasEditedPayload) {
+        const metaRes = await client.query(
+          'SELECT entity, op_type FROM change_request WHERE id = $1 AND tree_id = $2',
+          [id, req.tree.id]
+        );
+        const meta = metaRes.rows[0];
+        if (!meta) throw makeHttpError('NOT_FOUND', 404, 'Change request not found');
+        const validated = validateApprovePayload(meta.entity, meta.op_type, req.body.payload);
+        if (!validated.success) throw makeHttpError('VALIDATION_ERROR', 400, formatZodError(validated.error));
+        editedPayload = validated.data;
+      }
 
-    const payload = req.body.payload !== undefined ? req.body.payload : cr.payload;
-    const change = { op_type: cr.op_type, entity: cr.entity, target_id: cr.target_id, payload };
-
-    await withTransaction(async (client) => {
-      const result = await applyChange(client, change);
-      await client.query(
-        `UPDATE change_request
-            SET status='applied', payload=$1, before_snapshot=$2, after_snapshot=$3,
-                resolved_by=$4, resolved_at=now()
-          WHERE id=$5`,
-        [
-          JSON.stringify(payload ?? null),
-          JSON.stringify(result.before ?? null),
-          JSON.stringify(result.after ?? null),
-          req.admin.id,
-          id,
-        ]
-      );
-    });
-    res.json({ id, status: 'applied' });
-  } catch (err) {
-    if (err.code === 'NOT_FOUND') return res.status(409).json({ error: err.message });
-    console.error('POST /api/changes/:id/approve error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// Admin: reject a pending change.
-router.post('/:id/reject', requireAdmin, requireUUID('id'), async (req, res) => {
-  const { id } = req.params;
-  try {
-    const { rows } = await pool.query(
-      `UPDATE change_request SET status='rejected', resolved_by=$1, resolved_at=now()
-        WHERE id=$2 AND status='pending' RETURNING id`,
-      [req.admin.id, id]
-    );
-    if (!rows[0]) return res.status(409).json({ error: 'change is not pending' });
-    res.json({ id, status: 'rejected' });
-  } catch (err) {
-    console.error('POST /api/changes/:id/reject error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// Admin: revert an applied change; logs the inverse as a new applied audit row.
-router.post('/:id/revert', requireAdmin, requireUUID('id'), async (req, res) => {
-  const { id } = req.params;
-  try {
-    const cr = await getChange(id);
-    if (!cr) return res.status(404).json({ error: 'change not found' });
-    if (cr.status !== 'applied') return res.status(409).json({ error: 'only applied changes can be reverted' });
-
-    await withTransaction(async (client) => {
-      await revertChange(client, cr);
-      await client.query(
-        `UPDATE change_request SET status='reverted', resolved_by=$1, resolved_at=now() WHERE id=$2`,
-        [req.admin.id, id]
-      );
-      await recordApplied(client, {
-        tree_id: cr.tree_id,
-        op_type: INVERSE_OP[cr.op_type],
-        entity: cr.entity,
-        target_id: cr.target_id,
-        before_snapshot: cr.after_snapshot,
-        after_snapshot: cr.before_snapshot,
-        resolved_by: req.admin.id,
+      return approveChangeRequest(client, {
+        treeId: req.tree.id,
+        changeId: id,
+        adminId: req.admin.id,
+        editedPayload,
       });
     });
-    res.json({ id, status: 'reverted' });
+
+    return res.json({ id: result.id, status: result.status });
   } catch (err) {
-    if (err.code === 'NOT_FOUND') return res.status(409).json({ error: err.message });
-    console.error('POST /api/changes/:id/revert error:', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    if (err.code === 'VALIDATION_ERROR' || err.code === 'CYCLE_DETECTED' || err.code === 'BAD_REQUEST') {
+      return res.status(400).json({ error: err.message });
+    }
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
+    if (err.code === 'CONFLICT') return res.status(409).json({ error: err.message });
+    return next(err);
+  }
+});
+
+// POST /api/v/:slug/changes/:id/reject — admin rejects pending change
+router.post('/:id/reject', requireVillageAdmin, async (req, res, next) => {
+  const id = parseUuidParam(req, res);
+  if (!id) return;
+  try {
+    const { rows } = await pool.query(
+      `UPDATE change_request
+          SET status = 'rejected', resolved_by = $1, resolved_at = now()
+        WHERE id = $2 AND tree_id = $3 AND status = 'pending'
+        RETURNING id`,
+      [req.admin.id, id, req.tree.id]
+    );
+    if (!rows[0]) {
+      const exists = await pool.query(
+        'SELECT status FROM change_request WHERE id = $1 AND tree_id = $2',
+        [id, req.tree.id]
+      );
+      if (!exists.rows[0]) return res.status(404).json({ error: 'Change request not found' });
+      return res.status(409).json({ error: 'Change request is not pending' });
+    }
+    return res.json({ id, status: 'rejected' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/v/:slug/changes/:id/revert — admin reverts applied change (field-level inverse + FOR UPDATE)
+router.post('/:id/revert', requireVillageAdmin, async (req, res, next) => {
+  const id = parseUuidParam(req, res);
+  if (!id) return;
+  try {
+    const result = await withTransaction((client) =>
+      revertChangeRequest(client, { treeId: req.tree.id, changeId: id, adminId: req.admin.id })
+    );
+    return res.json({
+      id: result.id,
+      status: result.status,
+      skipped_relationships: result.skippedRelationships,
+    });
+  } catch (err) {
+    if (err.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
+    if (err.code === 'CONFLICT') return res.status(409).json({ error: err.message });
+    if (err.code === 'CYCLE_DETECTED') return res.status(400).json({ error: err.message });
+    return next(err);
   }
 });
 
