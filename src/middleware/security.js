@@ -5,8 +5,10 @@ const JSON_BODY_LIMIT = '16kb';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ALLOWED_FETCH_SITES = new Set(['same-origin', 'none']);
 
+// Railway puts two proxies in front of the app and sends X-Forwarded-For as
+// "visitor, edge", so trusting two hops makes req.ip the visitor's address.
 function configureTrustProxy(app) {
-  app.set('trust proxy', 1);
+  app.set('trust proxy', 2);
 }
 
 function securityHeaders() {
