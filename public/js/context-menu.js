@@ -14,11 +14,21 @@ function showCtxMenu(e, nodeId) {
   const menu = document.getElementById('ctx-menu');
   if (!menu) return;
   ctxNodeId = nodeId;
-  menu.style.left = `${e.clientX}px`;
-  menu.style.top = `${e.clientY}px`;
   menu.hidden = false;
   menu.removeAttribute('hidden');
   menu.style.display = 'block';
+
+  const pad = 8;
+  const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1024;
+  const vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 768;
+  const rect = typeof menu.getBoundingClientRect === 'function' ? menu.getBoundingClientRect() : {};
+  const w = menu.offsetWidth || rect.width || 160;
+  const h = menu.offsetHeight || rect.height || 120;
+  const left = Math.max(pad, Math.min(e.clientX, vw - w - pad));
+  const top = Math.max(pad, Math.min(e.clientY, vh - h - pad));
+
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
 }
 
 function hideCtxMenu() {

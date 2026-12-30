@@ -523,12 +523,14 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
     const depth = depthById[pos.id] || 0;
     const isPatriarch = focalId && person.id === focalId;
 
-    const g = svgEl('g', {
+    const attrs = {
       class: person.__pending ? 'node node--pending' : 'node',
       'data-id': person.id,
       'data-name-en': person.name_en || '',
       'data-name-hi': person.name_hi || '',
-    });
+    };
+    if (isPatriarch) attrs['data-focal'] = 'true';
+    const g = svgEl('g', attrs);
 
     if (metrics) {
       const spec = metrics.cardSpec(person, lang, isPatriarch);
@@ -574,9 +576,20 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
     }
 
     // Chain highlight on hover (locked/view mode): light up the lineage up to
-    // the root. In unlocked mode we keep hover focused on the edit affordances.
+    // the root unless the bottom sheet is holding an active lineage selection.
+    const isSheetOpen = () => {
+      const sheet = document.getElementById('person-sheet');
+      return Boolean(sheet && !sheet.hidden);
+    };
+    const isTouchUi = () => (
+      typeof window !== 'undefined' && (
+        (typeof window.matchMedia === 'function' && window.matchMedia('(hover: none), (pointer: coarse)').matches)
+        || (window.innerWidth > 0 && window.innerWidth < 768)
+      )
+    );
+
     g.addEventListener('mouseenter', () => {
-      if (!window.__locked) return;
+      if (!window.__locked || isSheetOpen()) return;
       let cur = pos.id;
       const seen = {};
       while (cur && !seen[cur]) {
@@ -587,12 +600,16 @@ function renderNodes(svg, layout, personMap, lang, nodeH, yOffset, focalId, dept
       }
     });
     g.addEventListener('mouseleave', () => {
+      if (isSheetOpen()) return;
       nodeGroup.querySelectorAll('.node.chain').forEach((el) => el.classList.remove('chain'));
     });
 
     g.addEventListener('click', (e) => {
-      if (window.__locked) return;
       e.stopPropagation();
+      if (window.__locked || isTouchUi()) {
+        if (typeof window.openBottomSheet === 'function') window.openBottomSheet(person.id);
+        return;
+      }
       if (typeof openEdit === 'function') openEdit(person.id);
     });
 
