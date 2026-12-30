@@ -259,4 +259,6 @@
   .chip {
     min-height: 40px;
   }
+  #person-form .radio-label,
+  #person-form .check-label { min-height: 44px; }
 }
