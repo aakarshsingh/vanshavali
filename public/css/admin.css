@@ -1,0 +1,220 @@
+/* Standalone styling for the unlinked /admin page. Vintage-consistent with the
+   main app palette, but self-contained (this page does not load main.css). */
+
+:root {
+  --cream:     #fdf6e3;
+  --ink:       #1a1008;
+  --ink-muted: #5a4a30;
+  --ink-faint: #9a8a70;
+  --red:       #8b1a1a;
+  --green:     #2f6b2f;
+  --border:    #c8b89a;
+  --accent:    #5c3d1e;
+  --chip-bg:   #f0e8d8;
+  --card:      #fff8f0;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--cream);
+  color: var(--ink);
+  font-family: Georgia, 'Times New Roman', serif;
+  line-height: 1.45;
+  min-height: 100vh;
+  padding: 0 0 40px;
+}
+
+.admin-loading { padding: 40px; color: var(--ink-faint); font-style: italic; }
+
+/* ── Top bar ── */
+.admin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 24px;
+  border-bottom: 2px solid var(--ink);
+  background: var(--cream);
+}
+.admin-bar h1 { font-size: 1.2rem; }
+.admin-bar-right { display: flex; align-items: center; gap: 12px; }
+
+/* ── Layout ── */
+.admin-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  max-width: 1000px;
+  margin: 22px auto;
+  padding: 0 18px;
+}
+.admin-wide { grid-column: 1 / -1; }
+
+.admin-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 16px 18px;
+  box-shadow: 0 2px 8px rgba(26, 16, 8, 0.08);
+}
+.admin-card h2 { font-size: 1rem; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 7px; }
+.admin-card .count { color: var(--ink-faint); font-weight: 400; font-size: 0.85rem; }
+
+/* ── Auth (signup / login) ── */
+.admin-auth {
+  max-width: 360px;
+  margin: 60px auto;
+}
+.admin-auth h1 { font-size: 1.25rem; margin-bottom: 8px; }
+
+form { display: flex; flex-direction: column; gap: 10px; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--ink-muted); }
+input[type="text"], input[type="password"], textarea {
+  font-family: inherit;
+  font-size: 0.9rem;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--cream);
+  color: var(--ink);
+  outline: none;
+}
+input:focus, textarea:focus { border-color: var(--accent); }
+textarea { font-family: ui-monospace, 'Courier New', monospace; font-size: 0.8rem; resize: vertical; }
+
+/* ── Buttons ── */
+.btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  background: var(--ink);
+  color: var(--cream);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+.btn:hover { background: var(--accent); border-color: var(--accent); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn-ghost { background: transparent; color: var(--ink); border-color: var(--border); }
+.btn-ghost:hover { background: var(--chip-bg); border-color: var(--ink-muted); }
+.btn-danger { background: transparent; color: var(--red); border-color: var(--red); }
+.btn-danger:hover { background: rgba(139, 26, 26, 0.08); }
+
+/* ── Feedback text ── */
+.muted { color: var(--ink-faint); font-size: 0.82rem; }
+.form-error { color: var(--red); font-size: 0.82rem; }
+.form-ok { color: var(--green); font-size: 0.82rem; }
+
+/* ── Moderation toggle ── */
+.switch { flex-direction: row; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--ink); cursor: pointer; }
+.switch input { width: 16px; height: 16px; }
+
+/* ── People (admin edit-any-card) ── */
+#people-filter { width: 100%; margin-bottom: 10px; }
+.people-list { max-height: 340px; overflow-y: auto; }
+.people-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--chip-bg);
+}
+.people-row-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.people-name { font-weight: 700; font-size: 0.9rem; }
+
+.pe-head { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.pe-title { font-weight: 700; font-size: 0.95rem; }
+.pe-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+  margin-bottom: 4px;
+}
+.pe-grid .switch { align-self: end; padding-bottom: 7px; justify-content: space-between; }
+.pe-actions { display: flex; gap: 10px; align-items: center; }
+@media (max-width: 720px) { .pe-grid { grid-template-columns: 1fr; } }
+
+/* ── Ancestor lineage editor ── */
+.lin-list { margin: 8px 0; }
+.lin-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--chip-bg);
+}
+.lin-chips { flex: 0 0 100%; margin-left: 30px; }
+.lin-gen {
+  flex: 0 0 auto;
+  width: 22px;
+  text-align: center;
+  color: var(--ink-faint);
+  font-size: 0.8rem;
+}
+.lin-row input[type="text"] { flex: 1 1 0; min-width: 0; }
+.lin-row .lin-year { flex: 0 0 64px; width: 64px; }
+.lin-ops { flex: 0 0 auto; display: flex; gap: 4px; }
+.lin-mini { padding: 3px 8px; font-size: 0.8rem; align-self: center; }
+.lin-mini:disabled { opacity: 0.35; }
+.lin-focal { margin: 8px 0; font-size: 0.9rem; }
+.lin-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+@media (max-width: 720px) {
+  .lin-row { flex-wrap: wrap; }
+  .lin-row input[type="text"] { flex: 1 1 40%; }
+}
+
+/* ── Pending queue cards ── */
+.q-card {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: var(--cream);
+}
+.q-title { font-weight: 700; font-size: 0.95rem; margin-bottom: 3px; }
+.q-diff { margin: 6px 0; }
+.q-raw { margin: 6px 0; }
+.q-raw > summary { cursor: pointer; font-size: 0.78rem; color: var(--ink-faint); }
+.q-payload { width: 100%; margin: 8px 0; }
+.q-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ── History cards ── */
+.h-card { border-bottom: 1px solid var(--chip-bg); padding: 10px 0; }
+.h-card--reverted { opacity: 0.6; }
+.h-card-head { display: flex; align-items: center; gap: 8px; }
+.h-card-title { font-weight: 700; font-size: 0.9rem; }
+.h-card-detail { margin: 4px 0; font-size: 0.82rem; color: var(--ink-muted); }
+.h-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
+.badge {
+  font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.05em;
+  background: var(--chip-bg); color: var(--ink-muted); border-radius: 3px; padding: 1px 6px;
+}
+
+/* ── Diff rows (shared with queue/history detail) ── */
+.diff { margin: 2px 0; font-size: 0.82rem; }
+.diff-field { color: var(--ink-faint); }
+.diff-from { text-decoration: line-through; color: var(--red); }
+.diff-to { color: var(--accent); }
+
+/* ── Transliteration chips (mirrors the public sidebar) ── */
+.chip-row { display: flex; flex-wrap: wrap; gap: 5px; min-height: 22px; margin-top: 6px; }
+.chip-row:empty { min-height: 0; margin: 0; }
+.chip {
+  display: inline-flex; align-items: center; padding: 5px 12px;
+  background: var(--chip-bg); border: 1px solid var(--border); border-radius: 14px;
+  cursor: pointer; font-family: 'Noto Sans Devanagari', Georgia, serif;
+  font-size: 1rem; color: var(--ink);
+}
+.chip:hover { background: var(--border); border-color: var(--ink-muted); }
+.chip-spinner { display: inline-flex; align-items: center; font-size: 0.75rem; color: var(--ink-faint); font-style: italic; }
+.chip-msg { font-size: 0.72rem; color: var(--ink-faint); font-style: italic; }
+
+@media (max-width: 720px) {
+  .admin-grid { grid-template-columns: 1fr; }
+}

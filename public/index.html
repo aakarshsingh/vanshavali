@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vanshavali / वंशावली</title>
+  <link rel="stylesheet" href="/css/main.css" />
+  <link rel="stylesheet" href="/css/sidebar.css" />
+</head>
+<body>
+
+  <header id="toolbar">
+    <div class="toolbar-left">
+      <button id="btn-lang" class="toolbar-btn" title="Toggle language">
+        <i data-lucide="languages"></i>
+        <span id="lang-label">EN</span>
+      </button>
+      <button id="btn-help" class="toolbar-btn" title="Controls &amp; help">
+        <i data-lucide="help-circle"></i>
+      </button>
+      <button id="btn-history" class="toolbar-btn" title="Version history">
+        <i data-lucide="history"></i>
+      </button>
+      <button id="btn-lock" class="toolbar-btn" title="Locked — click to enable editing" aria-pressed="true">
+        <i data-lucide="lock"></i>
+        <span id="lock-label">Locked</span>
+      </button>
+      <div id="search-wrap">
+        <i data-lucide="search" class="search-icon"></i>
+        <input id="search-input" type="text" placeholder="Search names…" autocomplete="off" spellcheck="false" />
+        <div id="search-results" hidden role="listbox"></div>
+      </div>
+    </div>
+
+    <div class="toolbar-center"></div>
+
+    <div class="toolbar-right">
+      <button id="btn-zoom-in"  class="toolbar-btn" title="Zoom in">
+        <i data-lucide="zoom-in"></i>
+      </button>
+      <button id="btn-zoom-out" class="toolbar-btn" title="Zoom out">
+        <i data-lucide="zoom-out"></i>
+      </button>
+      <button id="btn-fit"      class="toolbar-btn" title="Fit to screen">
+        <i data-lucide="maximize-2"></i>
+      </button>
+      <button id="btn-minimap"  class="toolbar-btn" title="Toggle minimap">
+        <i data-lucide="map"></i>
+      </button>
+      <button id="btn-add-person" class="toolbar-btn" title="Add root person">
+        <i data-lucide="user-plus"></i>
+        <span>Add</span>
+      </button>
+      <button id="btn-export"   class="toolbar-btn toolbar-btn--primary" title="Export">
+        <i data-lucide="download"></i>
+        <span>Export</span>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <div id="tree-viewport">
+      <svg id="tree-svg" xmlns="http://www.w3.org/2000/svg" width="2000" height="1500">
+        <text id="empty-hint" x="1000" y="750" text-anchor="middle" class="empty-hint">
+          Right-click to add the first ancestor
+        </text>
+      </svg>
+    </div>
+
+    <aside id="sidebar" aria-hidden="true">
+      <div class="sidebar-header">
+        <h2 id="sidebar-title">Add Person</h2>
+        <button id="sidebar-close" class="icon-btn" title="Close">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <form id="person-form" novalidate>
+        <div class="form-group" id="parent-group">
+          <label for="f-parent">Parent</label>
+          <select id="f-parent" name="parent">
+            <option value="">— none (root) —</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="f-name-en">Name (English) <span class="required">*</span></label>
+          <input type="text" id="f-name-en" name="name_en" autocomplete="off" required />
+          <div id="chips-name" class="chip-row" aria-live="polite"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="f-name-hi">Name (Hindi) <span class="field-hint">auto-fills · editable</span></label>
+          <input type="text" id="f-name-hi" name="name_hi" autocomplete="off" class="devanagari" />
+        </div>
+
+        <div class="form-group admin-only year-tier">
+          <label class="check-label">
+            <input type="checkbox" id="f-living" checked /> Living
+          </label>
+        </div>
+
+        <div class="form-group form-group--row admin-only year-tier">
+          <div class="form-group">
+            <label for="f-birth">Birth year</label>
+            <input type="number" id="f-birth" name="birth_year" min="1000" max="2100" />
+          </div>
+          <div class="form-group" id="death-field" hidden>
+            <label for="f-death">Death year</label>
+            <input type="number" id="f-death" name="death_year" min="1000" max="2100" />
+          </div>
+        </div>
+
+        <div class="form-group admin-only">
+          <label for="f-seq">Sequence <span class="field-hint">order among siblings (1, 2, 3…)</span></label>
+          <input type="number" id="f-seq" name="sequence" min="1" />
+        </div>
+
+        <div class="form-group">
+          <label>Gender</label>
+          <div class="radio-row">
+            <label class="radio-label">
+              <input type="radio" name="gender" value="M" checked /> Male
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="gender" value="F" /> Female
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="gender" value="other" /> Other
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="check-label">
+            <input type="checkbox" id="f-married" name="married" /> Married
+          </label>
+        </div>
+
+        <div id="spouse-fields" hidden>
+        <div class="spouse-heading">Spouse</div>
+        <div class="form-group">
+          <label for="f-spouse-en">Name (English)</label>
+          <input type="text" id="f-spouse-en" name="spouse_en" autocomplete="off" />
+          <div id="chips-spouse" class="chip-row" aria-live="polite"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="f-spouse-hi">Name (Hindi) <span class="field-hint">auto-fills · editable</span></label>
+          <input type="text" id="f-spouse-hi" name="spouse_hi" autocomplete="off" class="devanagari" />
+        </div>
+
+        <div class="form-group admin-only year-tier">
+          <label class="check-label">
+            <input type="checkbox" id="f-spouse-living" checked /> Living
+          </label>
+        </div>
+
+        <div class="form-group form-group--row admin-only year-tier" id="spouse-meta">
+          <div class="form-group">
+            <label for="f-spouse-birth">Birth year</label>
+            <input type="number" id="f-spouse-birth" name="spouse_birth_year" min="1000" max="2100" />
+          </div>
+          <div class="form-group" id="spouse-death-field" hidden>
+            <label for="f-spouse-death">Death year</label>
+            <input type="number" id="f-spouse-death" name="spouse_death_year" min="1000" max="2100" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Gender <span class="field-hint">defaults to opposite</span></label>
+          <div class="radio-row">
+            <label class="radio-label">
+              <input type="radio" name="spouse_gender" value="M" /> Male
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="spouse_gender" value="F" /> Female
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="spouse_gender" value="other" /> Other
+            </label>
+          </div>
+        </div>
+        </div><!-- /#spouse-fields -->
+
+        <div class="form-group admin-only">
+          <label for="f-notes">Notes</label>
+          <textarea id="f-notes" name="notes" rows="2"></textarea>
+        </div>
+
+        <div id="form-error" class="form-error" hidden></div>
+
+        <div class="form-actions">
+          <button type="submit" id="btn-save" class="btn-primary">
+            <i data-lucide="check"></i> Save
+          </button>
+          <button type="button" id="btn-add-child" class="btn-secondary" hidden>
+            <i data-lucide="git-branch"></i> Add Child
+          </button>
+          <button type="button" id="btn-delete" class="btn-danger" hidden>
+            <i data-lucide="trash-2"></i> Delete
+          </button>
+        </div>
+      </form>
+    </aside>
+  </main>
+
+  <div id="minimap" hidden>
+    <div id="minimap-holder"></div>
+    <div id="minimap-rect"></div>
+  </div>
+
+  <div id="history-panel" hidden></div>
+
+  <div id="help-popover" hidden>
+    <h3>Controls</h3>
+    <ul>
+      <li><b>🔒 Lock</b> (toolbar) — tree is <b>locked</b> (view-only) by default; click to unlock and edit</li>
+      <li><b>Scroll</b> — pan &nbsp;·&nbsp; <b>Ctrl + Scroll</b> — zoom</li>
+      <li><b>Search</b> (toolbar) — find anyone by English or Hindi name</li>
+      <li><b>Hover a card (locked)</b> — highlights the lineage up to the root</li>
+      <li><b>−/+</b> at a card's base — collapse / expand that branch</li>
+      <li><b>Minimap</b> (bottom-right) — drag the box to pan large trees</li>
+      <li class="help-sep"><i>When unlocked:</i></li>
+      <li><b>Click a card</b> or hover <b>✎</b> — edit (each spouse has its own ✎)</li>
+      <li><b>+</b> (hover a card) — add a child</li>
+      <li><b>Right-click a card</b> — menu: add / edit / delete</li>
+      <li><b>Add</b> (toolbar) — add anyone, pick a parent from the dropdown</li>
+      <li>Tick <b>Married</b> to add a spouse; untick <b>Living</b> to record a death year</li>
+    </ul>
+  </div>
+
+  <div id="ctx-menu" role="menu" hidden>
+    <button class="ctx-item" id="ctx-add-child" role="menuitem">
+      <i data-lucide="git-branch"></i> Add Child
+    </button>
+    <button class="ctx-item" id="ctx-edit" role="menuitem">
+      <i data-lucide="pencil"></i> Edit
+    </button>
+    <button class="ctx-item ctx-item--danger" id="ctx-delete" role="menuitem">
+      <i data-lucide="trash-2"></i> Delete
+    </button>
+  </div>
+
+  <dialog id="export-dialog">
+    <form method="dialog" id="export-form">
+      <h3>Export</h3>
+      <fieldset>
+        <legend>Format</legend>
+        <label class="radio-label">
+          <input type="radio" name="format" value="png" checked /> PNG
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="format" value="pdf" /> PDF
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="format" value="review" /> Review (A4 &mdash; tree + lists)
+        </label>
+      </fieldset>
+      <fieldset id="fs-paper">
+        <legend>Page size (PDF)</legend>
+        <label class="radio-label">
+          <input type="radio" name="paper" value="a1" /> A1 (594 &times; 841 mm)
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="paper" value="a2" checked /> A2 (420 &times; 594 mm)
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="paper" value="a3" /> A3 (297 &times; 420 mm)
+        </label>
+      </fieldset>
+      <fieldset id="fs-orient">
+        <legend>Orientation (PDF)</legend>
+        <label class="radio-label">
+          <input type="radio" name="orient" value="landscape" checked /> Landscape (wide)
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="orient" value="portrait" /> Portrait (rotated 90&deg;)
+        </label>
+      </fieldset>
+      <fieldset id="fs-lang">
+        <legend>Language</legend>
+        <label class="radio-label">
+          <input type="radio" name="lang" value="en" checked /> English
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="lang" value="hi" /> Hindi
+        </label>
+      </fieldset>
+      <div class="dialog-actions">
+        <button type="submit" id="btn-export-confirm" class="btn-primary">Export</button>
+        <button type="button" id="btn-export-cancel" class="btn-secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/icons.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/node-metrics.js"></script>
+  <script src="/js/tree-layout.js"></script>
+  <script src="/js/tree-render.js"></script>
+  <script src="/js/canvas.js"></script>
+  <script src="/js/minimap.js"></script>
+  <script src="/js/transliterate.js"></script>
+  <script src="/js/overlay.js"></script>
+  <script src="/js/mutate.js"></script>
+  <script src="/js/history.js"></script>
+  <script src="/js/sidebar.js"></script>
+  <script src="/js/context-menu.js"></script>
+  <script src="/vendor/jspdf.umd.min.js"></script>
+  <script src="/vendor/canvg.umd.js"></script>
+  <script src="/js/export-list.js"></script>
+  <script src="/js/export.js"></script>
+  <script src="/js/main.js"></script>
+</body>
+</html>

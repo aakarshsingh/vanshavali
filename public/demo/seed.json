@@ -1,0 +1,276 @@
+{
+  "title_en": "Suryapur Vanshavali",
+  "title_hi": "सूर्यपुर वंशावली",
+  "ancestor_era_caption": "1865 – 1955",
+  "focal_person_id": "10000000-0000-4000-8000-000000000004",
+  "persons": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "name_en": "Hariprasad Verma",
+      "name_hi": "हरिप्रसाद वर्मा",
+      "birth_year": 1865,
+      "death_year": 1932,
+      "gender": "M",
+      "deceased": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "name_en": "Dinanath Verma",
+      "name_hi": "दीनानाथ वर्मा",
+      "birth_year": 1892,
+      "death_year": 1961,
+      "gender": "M",
+      "deceased": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "name_en": "Raghunandan Verma",
+      "name_hi": "रघुनन्दन वर्मा",
+      "birth_year": 1918,
+      "death_year": 1988,
+      "gender": "M",
+      "deceased": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000004",
+      "name_en": "Mahendra Verma",
+      "name_hi": "महेन्द्र वर्मा",
+      "birth_year": 1944,
+      "death_year": 2019,
+      "gender": "M",
+      "deceased": true,
+      "spouse_en": "Kamla Devi",
+      "spouse_hi": "कमला देवी",
+      "spouse_birth_year": 1948,
+      "spouse_death_year": 2022,
+      "spouse_gender": "F",
+      "spouse_deceased": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000005",
+      "name_en": "Rajendra Verma",
+      "name_hi": "राजेन्द्र वर्मा",
+      "birth_year": 1968,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 1,
+      "spouse_en": "Sunita Verma",
+      "spouse_hi": "सुनीता वर्मा",
+      "spouse_birth_year": 1971,
+      "spouse_gender": "F",
+      "spouse_deceased": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000006",
+      "name_en": "Meenakshi Joshi",
+      "name_hi": "मीनाक्षी जोशी",
+      "birth_year": 1971,
+      "gender": "F",
+      "deceased": false,
+      "sequence": 2,
+      "spouse_en": "Alok Joshi",
+      "spouse_hi": "आलोक जोशी",
+      "spouse_birth_year": 1969,
+      "spouse_gender": "M",
+      "spouse_deceased": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000007",
+      "name_en": "Devendra Verma",
+      "name_hi": "देवेन्द्र वर्मा",
+      "birth_year": 1975,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 3,
+      "spouse_en": "Kavita Verma",
+      "spouse_hi": "कविता वर्मा",
+      "spouse_birth_year": 1978,
+      "spouse_gender": "F",
+      "spouse_deceased": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000008",
+      "name_en": "Ananya Verma",
+      "name_hi": "अनन्या वर्मा",
+      "birth_year": 1994,
+      "gender": "F",
+      "deceased": false,
+      "sequence": 1,
+      "spouse_en": "Rohan Kulkarni",
+      "spouse_hi": "रोहन कुलकर्णी",
+      "spouse_birth_year": 1993,
+      "spouse_gender": "M",
+      "spouse_deceased": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000009",
+      "name_en": "Siddharth Verma",
+      "name_hi": "सिद्धार्थ वर्मा",
+      "birth_year": 1997,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 2,
+      "spouse_en": "Neha Verma",
+      "spouse_hi": "नेहा वर्मा",
+      "spouse_birth_year": 1998,
+      "spouse_gender": "F",
+      "spouse_deceased": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000010",
+      "name_en": "Pranav Verma",
+      "name_hi": "प्रणव वर्मा",
+      "birth_year": 2001,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 3
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000011",
+      "name_en": "Aditi Joshi",
+      "name_hi": "अदिति जोशी",
+      "birth_year": 1996,
+      "gender": "F",
+      "deceased": false,
+      "sequence": 1,
+      "spouse_en": "Vikram Deshmukh",
+      "spouse_hi": "विक्रम देशमुख",
+      "spouse_birth_year": 1995,
+      "spouse_gender": "M",
+      "spouse_deceased": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000012",
+      "name_en": "Karan Joshi",
+      "name_hi": "करण जोशी",
+      "birth_year": 1999,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 2
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000013",
+      "name_en": "Ishaan Verma",
+      "name_hi": "ईशान वर्मा",
+      "birth_year": 2002,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 1
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000014",
+      "name_en": "Nandini Verma",
+      "name_hi": "नन्दिनी वर्मा",
+      "birth_year": 2005,
+      "gender": "F",
+      "deceased": false,
+      "sequence": 2
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000015",
+      "name_en": "Aarav Kulkarni",
+      "name_hi": "आरव कुलकर्णी",
+      "birth_year": 2021,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 1
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000016",
+      "name_en": "Myra Kulkarni",
+      "name_hi": "मायरा कुलकर्णी",
+      "birth_year": 2024,
+      "gender": "F",
+      "deceased": false,
+      "sequence": 2
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000017",
+      "name_en": "Vihaan Verma",
+      "name_hi": "विहान वर्मा",
+      "birth_year": 2024,
+      "gender": "M",
+      "deceased": false,
+      "sequence": 1
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000018",
+      "name_en": "Diya Deshmukh",
+      "name_hi": "दिया देशमुख",
+      "birth_year": 2023,
+      "gender": "F",
+      "deceased": false,
+      "sequence": 1
+    }
+  ],
+  "relationships": [
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000001",
+      "child_id": "10000000-0000-4000-8000-000000000002"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000002",
+      "child_id": "10000000-0000-4000-8000-000000000003"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000003",
+      "child_id": "10000000-0000-4000-8000-000000000004"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000004",
+      "child_id": "10000000-0000-4000-8000-000000000005"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000004",
+      "child_id": "10000000-0000-4000-8000-000000000006"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000004",
+      "child_id": "10000000-0000-4000-8000-000000000007"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000005",
+      "child_id": "10000000-0000-4000-8000-000000000008"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000005",
+      "child_id": "10000000-0000-4000-8000-000000000009"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000005",
+      "child_id": "10000000-0000-4000-8000-000000000010"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000006",
+      "child_id": "10000000-0000-4000-8000-000000000011"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000006",
+      "child_id": "10000000-0000-4000-8000-000000000012"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000007",
+      "child_id": "10000000-0000-4000-8000-000000000013"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000007",
+      "child_id": "10000000-0000-4000-8000-000000000014"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000008",
+      "child_id": "10000000-0000-4000-8000-000000000015"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000008",
+      "child_id": "10000000-0000-4000-8000-000000000016"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000009",
+      "child_id": "10000000-0000-4000-8000-000000000017"
+    },
+    {
+      "parent_id": "10000000-0000-4000-8000-000000000011",
+      "child_id": "10000000-0000-4000-8000-000000000018"
+    }
+  ]
+}

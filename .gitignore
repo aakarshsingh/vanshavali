@@ -1,0 +1,18 @@
+node_modules/
+.env
+.env.*
+!.env.example
+coverage/
+
+# Local-only workflow state (Architect-Typist) - never committed
+.state/
+
+# Real family data and private docs - never committed
+docs/
+
+# Local export and Playwright test artifacts
+export-smoke-out/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
