@@ -1,0 +1,55 @@
+{
+  "name": "vanshavali",
+  "version": "1.0.0",
+  "description": "Bilingual (English/Hindi) multi-village family tree in the style of a traditional Indian vamshavali, with moderated edits, village passcodes, and print-ready export",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "migrate": "node src/db/migrate.js",
+    "dev:mock": "node scripts/dev-mock.js",
+    "create-superadmin": "node scripts/create-superadmin.js",
+    "test": "jest",
+    "test:e2e": "playwright test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aakarshsingh/vanshavali.git"
+  },
+  "keywords": [
+    "family-tree",
+    "genealogy",
+    "vanshavali",
+    "hindi",
+    "devanagari",
+    "transliteration",
+    "express",
+    "postgresql",
+    "svg"
+  ],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/aakarshsingh/vanshavali/issues"
+  },
+  "homepage": "https://github.com/aakarshsingh/vanshavali#readme",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "pg": "^8.23.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "jest": "^30.5.2",
+    "pg-mem": "^3.0.14",
+    "playwright": "^1.66.1",
+    "supertest": "^7.3.2"
+  }
+}
