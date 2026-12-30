@@ -27,6 +27,40 @@ body {
 
 .admin-loading { padding: 40px; color: var(--ink-faint); font-style: italic; }
 
+/* ── Demo mode banner (/mock/admin) ── */
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 7px 20px;
+  background: var(--chip-bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.84rem;
+  color: var(--ink);
+}
+.demo-banner[hidden] { display: none; }
+.demo-banner-text { font-weight: 700; }
+.demo-banner-actions { display: flex; align-items: center; gap: 12px; }
+.demo-banner-link {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+}
+.demo-banner-btn {
+  padding: 4px 10px;
+  background: var(--cream);
+  color: var(--ink);
+  border: 1px solid var(--ink-muted);
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.8rem;
+}
+.demo-banner-btn:hover { border-color: var(--ink); }
+.demo-banner-btn:disabled { opacity: 0.5; cursor: default; }
+
 /* ── Top bar ── */
 .admin-bar {
   display: flex;

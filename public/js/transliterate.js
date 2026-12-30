@@ -1,28 +1,37 @@
+// English -> Hindi transliteration suggestion chips.
+// In demo mode (/mock and /mock/admin), shows a clear message without making
+// any network requests. Uses DOM builders (never innerHTML) for messages.
+
+export const DEMO_UNAVAILABLE_MSG = 'Hindi suggestions unavailable in demo mode';
 const _transCache = new Map();
 
-// The chip row sits immediately after the English (input) field, e.g.
-// #f-name-en -> #chips-name, #f-spouse-en -> #chips-spouse.
 function _getChipContainer(inputEl) {
   return inputEl ? inputEl.nextElementSibling : null;
 }
 
-function _showMessage(container, msg) {
-  if (container) container.innerHTML = '<span class="chip-msg">' + msg + '</span>';
+function _clearChips(container) {
+  if (container) container.textContent = '';
 }
 
-function _clearChips(container) {
-  if (container) container.innerHTML = '';
+function _showMessage(container, msg) {
+  if (!container) return;
+  container.textContent = '';
+  const span = document.createElement('span');
+  span.className = 'chip-msg';
+  span.textContent = msg;
+  container.appendChild(span);
 }
 
 function _showSpinner(container) {
   if (!container) return;
-  container.innerHTML = '<span class="chip-spinner" aria-label="Loading…">⋯</span>';
+  container.textContent = '';
+  const span = document.createElement('span');
+  span.className = 'chip-spinner';
+  span.setAttribute('aria-label', 'Loading…');
+  span.textContent = '⋯';
+  container.appendChild(span);
 }
 
-// Set a value programmatically AND notify listeners. The lineage editor keeps a
-// working array synced via the field's 'input' event, so a silent `.value =`
-// would be lost on save; dispatching a bubbling input event keeps it in sync
-// (harmless for forms that read the DOM directly at submit time).
 function _setValue(outputEl, val) {
   outputEl.value = val;
   outputEl.dispatchEvent(new Event('input', { bubbles: true }));
@@ -30,80 +39,101 @@ function _setValue(outputEl, val) {
 
 function _renderChips(container, options, outputEl) {
   if (!container) return;
-  container.innerHTML = '';
-  options.forEach(function(opt) {
+  container.textContent = '';
+  options.forEach((opt) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'chip';
     btn.textContent = opt;
-    btn.addEventListener('click', function() {
-      _setValue(outputEl, opt); // clicking a chip is an explicit, deliberate replace
+    btn.addEventListener('click', () => {
+      _setValue(outputEl, opt);
     });
     container.appendChild(btn);
   });
 }
 
-// Apply suggestions WITHOUT clobbering a value the user already has: auto-fill
-// only when the output field is blank; otherwise just offer the suggestions as
-// chips (excluding the current value). This is the fix for auto-fill overwriting
-// a correct Hindi spelling while the English field is edited.
 function _applySuggestions(container, options, outputEl) {
   const current = (outputEl.value || '').trim();
-  if (!current && options.length) _setValue(outputEl, options[0]); // fill only when blank
+  if (!current && options.length) _setValue(outputEl, options[0]);
   const after = (outputEl.value || '').trim();
-  const chips = after ? options.filter(function(o) { return o !== after; }) : options;
+  const chips = after ? options.filter((o) => o !== after) : options;
   _renderChips(container, chips, outputEl);
 }
 
-// attachTransliterate(inputEl, outputEl, opts)
-//   opts.translit — function(text) -> Promise<{ options }>. Defaults to the
-//   global public `api.transliterate`, so the public sidebar keeps working with
-//   the two-arg call; the admin page passes its own (adminApi-based) fetcher.
-function attachTransliterate(inputEl, outputEl, opts) {
+function _resolveMockMode(opts) {
+  if (opts && opts.isMock === true) return true;
+  if (opts && opts.client && opts.client.isMock === true) return true;
+  if (typeof window !== 'undefined') {
+    if (window.api && window.api.isMock === true) return true;
+    if (window.adminApi && window.adminApi.isMock === true) return true;
+  }
+  return false;
+}
+
+export function attachTransliterate(inputEl, outputEl, opts = {}) {
   if (!inputEl || !outputEl) return;
-  const container = (opts && opts.container) || _getChipContainer(inputEl);
-  const translit = (opts && opts.translit)
-    || (window.api && window.api.transliterate)
+  const container = opts.container || _getChipContainer(inputEl);
+  const isMock = _resolveMockMode(opts);
+  const translit = opts.translit
+    || (opts.client && ((t) => opts.client.transliterate(t)))
+    || (typeof window !== 'undefined' && window.api && ((t) => window.api.transliterate(t)))
     || null;
   let debounceTimer = null;
 
-  inputEl.addEventListener('keyup', function() {
+  if (isMock) {
+    _showMessage(container, DEMO_UNAVAILABLE_MSG);
+  }
+
+  inputEl.addEventListener('keyup', () => {
     const text = inputEl.value.trim();
     clearTimeout(debounceTimer);
 
-    // Always clear stale chips immediately so we never show a previous name's
-    // suggestions while the new ones are fetched.
+    if (isMock) {
+      _showMessage(container, DEMO_UNAVAILABLE_MSG);
+      return;
+    }
+
     _clearChips(container);
     if (!text) return;
-    if (!translit) { _showMessage(container, 'Suggestions unavailable — type Hindi directly'); return; }
+    if (!translit) {
+      _showMessage(container, 'Suggestions unavailable — type Hindi directly');
+      return;
+    }
 
-    debounceTimer = setTimeout(function() {
+    debounceTimer = setTimeout(() => {
       if (_transCache.has(text)) {
         _applySuggestions(container, _transCache.get(text), outputEl);
         return;
       }
 
       _showSpinner(container);
-      translit(text).then(function(data) {
+      translit(text).then((data) => {
+        if (data && data.demoUnavailable) {
+          _showMessage(container, DEMO_UNAVAILABLE_MSG);
+          return;
+        }
         const options = (data && data.options) ? data.options : [];
         if (options.length === 0) {
           _showMessage(container, 'No suggestions — type Hindi directly');
         } else {
           _transCache.set(text, options);
-          // Preserve an existing Hindi value; only fill a blank one.
           _applySuggestions(container, options, outputEl);
         }
-      }).catch(function() {
+      }).catch(() => {
         _showMessage(container, 'Suggestions unavailable — type Hindi directly');
       });
     }, 600);
   });
 
-  inputEl.addEventListener('blur', function() {
-    if (!inputEl.value.trim()) {
+  inputEl.addEventListener('blur', () => {
+    if (isMock) {
+      _showMessage(container, DEMO_UNAVAILABLE_MSG);
+    } else if (!inputEl.value.trim()) {
       _clearChips(container);
     }
   });
 }
 
-window.attachTransliterate = attachTransliterate;
+if (typeof window !== 'undefined') {
+  window.attachTransliterate = attachTransliterate;
+}
