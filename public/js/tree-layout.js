@@ -157,47 +157,85 @@ function collectFinal(nodeId, modAccum, childrenOf, positions, modifiers, result
   }
 }
 
-function splitTree(persons, relationships, focalNameEn) {
+function walkUpAncestors(personById, childrenOf, relationships, focalPersonId) {
+  const parentOf = new Map();
+  for (const r of relationships) {
+    if (!parentOf.has(r.child_id)) parentOf.set(r.child_id, r.parent_id);
+  }
+  const chain = [];
+  const seen = new Set([focalPersonId]);
+  let cur = parentOf.get(focalPersonId);
+  while (cur && personById[cur] && !seen.has(cur)) {
+    seen.add(cur);
+    if ((childrenOf[cur] || []).length !== 1) break;
+    chain.unshift(cur);
+    cur = parentOf.get(cur);
+  }
+  return chain;
+}
+
+function splitTree(persons, relationships, focalOrOpts) {
   if (!persons || persons.length === 0) {
     return { ancestorChain: [], focalId: null, descendantPersons: persons || [], descendantRelationships: relationships || [] };
   }
+
+  const opts = (focalOrOpts && typeof focalOrOpts === 'object')
+    ? focalOrOpts
+    : { focalNameEn: typeof focalOrOpts === 'string' ? focalOrOpts : '' };
+  const stripEnabled = opts.ancestorStripEnabled !== false;
+  const focalPersonId = opts.focalPersonId || null;
+  const targetLower = String(opts.focalNameEn || '').toLowerCase();
 
   const childrenOf = buildAdjacency(persons, relationships);
   const roots = findRoots(persons, relationships);
   const root = roots.length > 0 ? roots[0] : persons[0].id;
   const personById = Object.fromEntries(persons.map(p => [p.id, p]));
 
-  const ancestorChain = [];
-  let current = root;
-  let focalId = null;
-
-  while (current) {
-    const person = personById[current];
-    if (!person) break;
-
-    const nameLower = (person.name_en || '').toLowerCase();
-    const targetLower = (focalNameEn || '').toLowerCase();
-    const nameMatch = targetLower && nameLower.includes(targetLower);
-
-    if (nameMatch) {
-      focalId = current;
-      break;
-    }
-
-    const children = childrenOf[current] || [];
-    if (children.length !== 1) {
-      focalId = current;
-      break;
-    }
-
-    ancestorChain.push(current);
-    current = children[0];
+  if (!stripEnabled) {
+    const focalId = (focalPersonId && personById[focalPersonId]) ? focalPersonId : root;
+    return {
+      ancestorChain: [],
+      focalId,
+      descendantPersons: persons,
+      descendantRelationships: relationships,
+    };
   }
 
-  if (!focalId) focalId = current || root;
+  let ancestorChain = [];
+  let focalId = null;
+
+  if (focalPersonId && personById[focalPersonId]) {
+    focalId = focalPersonId;
+    ancestorChain = walkUpAncestors(personById, childrenOf, relationships, focalPersonId);
+  } else {
+    let current = root;
+    const visited = new Set();
+    while (current && !visited.has(current)) {
+      visited.add(current);
+      const person = personById[current];
+      if (!person) break;
+
+      const nameLower = (person.name_en || '').toLowerCase();
+      if (targetLower && nameLower.includes(targetLower)) {
+        focalId = current;
+        break;
+      }
+
+      const children = childrenOf[current] || [];
+      if (children.length !== 1) {
+        focalId = current;
+        break;
+      }
+
+      ancestorChain.push(current);
+      current = children[0];
+    }
+    if (!focalId) focalId = current || root;
+  }
 
   const descendantIds = new Set();
   function collect(id) {
+    if (descendantIds.has(id)) return;
     descendantIds.add(id);
     for (const child of (childrenOf[id] || [])) collect(child);
   }
