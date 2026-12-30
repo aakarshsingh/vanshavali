@@ -214,7 +214,11 @@ router.get('/applied', requireViewAccess, validateQuery(paginationQuerySchema), 
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     const personIds = Array.from(new Set(
-      pageRows.filter((r) => r.entity === 'person' && r.target_id).map((r) => r.target_id)
+      pageRows.flatMap((r) => {
+        if (r.entity === 'person') return r.target_id ? [r.target_id] : [];
+        if (r.entity !== 'lineage') return [];
+        return [r.before_snapshot, r.after_snapshot].flatMap((s) => ((s && s.ancestors) || []).map((a) => a.id));
+      })
     ));
     const livePersonMap = new Map();
     if (personIds.length > 0) {
@@ -238,6 +242,7 @@ router.get('/applied', requireViewAccess, validateQuery(paginationQuerySchema), 
       resolved_at: r.resolved_at,
       summary: redactPublicHistoryEntry(r, {
         livePerson: r.target_id ? livePersonMap.get(r.target_id) || null : null,
+        livePersons: livePersonMap,
         ...yearOpts,
       }),
     }));

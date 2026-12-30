@@ -788,3 +788,396 @@ describe('Phase C1: XSS escaping, pending badge, dead code, and export review', 
     delete global.hideCtxMenu;
   });
 });
+
+function createMemoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+  };
+}
+
+describe('Phase E1: overlay.js optimistic edits', () => {
+  const BASE = {
+    tree: { id: 't1', title_en: 'Old Title' },
+    persons: [{ id: 'a', name_en: 'A' }, { id: 'b', name_en: 'B' }, { id: 'c', name_en: 'C' }],
+    relationships: [{ id: 'r1', parent_id: 'a', child_id: 'b' }, { id: 'r2', parent_id: 'b', child_id: 'c' }],
+  };
+  const change = (op_type, entity, target_id, payload) => ({ op_type, entity, target_id, payload });
+
+  function overlayWith(...changes) {
+    const { createOverlay } = require('../public/js/overlay.js');
+    const overlay = createOverlay({ slug: 'suryapur', storage: createMemoryStorage() });
+    changes.forEach((c, i) => overlay.add({ id: `c${i + 1}`, change: c }));
+    return overlay;
+  }
+
+  beforeEach(() => { installFakeDom(); });
+  afterEach(() => { clearTimeout(require('../public/js/overlay.js').toast._t); });
+
+  test('applies edits, re-parenting, additions, deletions and titles in order without changing the base', () => {
+    const before = JSON.stringify(BASE);
+    const merged = overlayWith(
+      change('update', 'person', 'c', { name_en: 'C2', parent_id: 'a' }),
+      change('create', 'person', null, { name_en: 'New', parent_id: 'a' }),
+      change('delete', 'person', 'b'),
+      change('update', 'tree', null, { title_en: 'New Title' })
+    ).applyOverlay(BASE);
+
+    expect(merged.tree.title_en).toBe('New Title');
+    expect(merged.persons).toEqual([
+      { id: 'a', name_en: 'A' },
+      { id: 'c', name_en: 'C2', __pending: true },
+      { id: 'pending-c2', name_en: 'New', gender: 'M', __pending: true, __pendingCreate: true },
+    ]);
+    expect(merged.relationships.map((r) => [r.parent_id, r.child_id])).toEqual([['a', 'c'], ['a', 'pending-c2']]);
+    expect(JSON.stringify(BASE)).toBe(before);
+  });
+
+  test('moving a person to the root removes their parent link', () => {
+    const merged = overlayWith(change('update', 'person', 'c', { parent_id: null })).applyOverlay(BASE);
+    expect(merged.relationships.map((r) => r.id)).toEqual(['r1']);
+  });
+
+  test('reconcile drops resolved edits, keeps pending ones, and announces rejections', async () => {
+    const edit = change('update', 'person', 'a', { name_en: 'A2' });
+    const overlay = overlayWith(edit, edit, edit, edit);
+    const myChanges = jest.fn().mockResolvedValue({
+      items: [
+        { id: 'c1', status: 'applied' }, { id: 'c2', status: 'pending' },
+        { id: 'c3', status: 'rejected' }, { id: 'c4', status: 'reverted' },
+      ],
+    });
+    expect(await overlay.reconcile({ myChanges })).toBe(true);
+    expect(myChanges).toHaveBeenCalledWith(overlay.token());
+    expect(overlay.list().map((e) => e.id)).toEqual(['c2']);
+    expect(document.getElementById('toast').textContent).toMatch(/not approved/i);
+  });
+
+  test('a failed reconcile keeps every pending edit', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const overlay = overlayWith(change('delete', 'person', 'a'));
+    expect(await overlay.reconcile({ myChanges: async () => { throw new Error('offline'); } })).toBe(false);
+    expect(overlay.list()).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  test('corrupt stored data is ignored rather than breaking the tree', () => {
+    const { createOverlay } = require('../public/js/overlay.js');
+    for (const stored of ['not json', '{"id":1}', '[null,{"id":"x"},{"change":{}}]']) {
+      const overlay = createOverlay({
+        slug: 'suryapur', storage: createMemoryStorage({ 'vanshavali:suryapur:overlay': stored }),
+      });
+      expect(overlay.applyOverlay(BASE)).toEqual(BASE);
+    }
+  });
+});
+
+describe('Phase E1: mutate.js direct and queued paths', () => {
+  const STATE = {
+    tree: { id: 't1' },
+    persons: [{ id: 'a', name_en: 'A' }, { id: 'b', name_en: 'B' }],
+    relationships: [{ id: 'r1', parent_id: 'a', child_id: 'b' }],
+  };
+
+  function setup(moderation, api) {
+    installFakeDom();
+    window.__state = STATE;
+    window.__moderation = moderation;
+    window.overlay = { token: () => 'token-1', add: jest.fn(), toast: jest.fn() };
+    window.refreshWithOverlay = jest.fn();
+    global.api = api;
+    loadClassicScript('public/js/mutate.js');
+    return window.mutate;
+  }
+
+  afterEach(() => {
+    for (const key of ['api', 'overlay', 'mutate', 'refreshWithOverlay']) delete global[key];
+  });
+
+  test.each([
+    ['moderation is off', { enabled: false, admin: false }],
+    ['the caller is an admin', { enabled: true, admin: true }],
+  ])('writes directly and returns the next state when %s', async (_label, moderation) => {
+    const api = {
+      submitChange: jest.fn(),
+      createPerson: jest.fn(async (d) => ({ id: 'n', name_en: d.name_en })),
+      updatePerson: jest.fn(async (id, d) => ({ id, ...d })),
+      deletePerson: jest.fn(async () => ({})),
+      createRelationship: jest.fn(async (parent_id, child_id) => ({ id: `${parent_id}-${child_id}`, parent_id, child_id })),
+      deleteRelationship: jest.fn(async () => ({})),
+      patchTree: jest.fn(async (d) => ({ tree: { id: 't1', ...d } })),
+    };
+    const mutate = setup(moderation, api);
+
+    const created = await mutate.createPersonWithParent({ name_en: 'New' }, 'a');
+    expect(created.persons.map((p) => p.id)).toEqual(['a', 'b', 'n']);
+    expect(created.relationships.map((r) => r.id)).toEqual(['r1', 'a-n']);
+
+    const detached = await mutate.updatePerson('b', { name_en: 'B2' }, { changed: true, to: null });
+    expect(detached.persons[1]).toEqual({ id: 'b', name_en: 'B2' });
+    expect(detached.relationships).toEqual([]);
+    expect(api.deleteRelationship).toHaveBeenCalledWith('r1');
+
+    const deleted = await mutate.deletePerson('a');
+    expect(deleted.persons.map((p) => p.id)).toEqual(['b']);
+    expect(deleted.relationships).toEqual([]);
+
+    expect(await mutate.updateTitle('title_en', 'T')).toEqual({ tree: { id: 't1', title_en: 'T' } });
+    expect(api.submitChange).not.toHaveBeenCalled();
+    expect(STATE.persons).toHaveLength(2);
+  });
+
+  test('queues every kind of edit for a moderated visitor and never writes directly', async () => {
+    const submitChange = jest.fn(async () => ({ id: 'c1', status: 'pending' }));
+    const mutate = setup({ enabled: true, admin: false }, { submitChange });
+    const results = [
+      await mutate.createPersonWithParent({ name_en: 'New' }, 'a'),
+      await mutate.updatePerson('b', { name_en: 'B2' }),
+      await mutate.deletePerson('b'),
+      await mutate.updateTitle('title_hi', 'शीर्षक'),
+    ];
+    expect(results.every((r) => r.pending && r.id === 'c1')).toBe(true);
+    expect(submitChange.mock.calls.map(([c]) => c)).toEqual([
+      { op_type: 'create', entity: 'person', payload: { name_en: 'New', parent_id: 'a' }, client_token: 'token-1' },
+      { op_type: 'update', entity: 'person', target_id: 'b', payload: { name_en: 'B2' }, client_token: 'token-1' },
+      { op_type: 'delete', entity: 'person', target_id: 'b', client_token: 'token-1' },
+      { op_type: 'update', entity: 'tree', payload: { title_hi: 'शीर्षक' }, client_token: 'token-1' },
+    ]);
+    expect(window.overlay.add).toHaveBeenCalledTimes(4);
+    expect(window.refreshWithOverlay).toHaveBeenCalledTimes(4);
+  });
+
+  test('a failed submission leaves no optimistic edit behind', async () => {
+    const mutate = setup({ enabled: true, admin: false }, {
+      submitChange: jest.fn().mockRejectedValue(new Error('offline')),
+    });
+    await expect(mutate.deletePerson('b')).rejects.toThrow('offline');
+    expect(window.overlay.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('Phase E1: sidebar.js collectForm', () => {
+  const field = (value, disabled = false) => ({ value, disabled });
+  const form = (overrides = {}) => ({
+    form: { querySelector: (s) => (s.startsWith('[name="gender"]') ? { value: 'F' } : { value: 'M' }) },
+    nameEn: field('  Asha  '), nameHi: field(' '),
+    living: { checked: false, disabled: false }, birth: field('1920'), death: field('1990'),
+    married: { checked: true }, spouseEn: field('Vikram'), spouseHi: field(''),
+    spouseLiving: { checked: true, disabled: false }, spouseBirth: field('1925'), spouseDeath: field('1999'),
+    seq: field('2'), notes: field(' note '),
+    ...overrides,
+  });
+
+  test('trims text, parses numbers, and drops a death year for a living spouse', () => {
+    const { collectForm } = require('../public/js/sidebar.js');
+    expect(collectForm(form())).toEqual({
+      name_en: 'Asha', name_hi: null, gender: 'F', deceased: true, birth_year: 1920, death_year: 1990,
+      spouse_en: 'Vikram', spouse_hi: null, spouse_gender: 'M', spouse_deceased: false,
+      spouse_birth_year: 1925, spouse_death_year: null, sequence: 2, notes: 'note',
+    });
+  });
+
+  test('omits every restricted field that is disabled for a visitor', () => {
+    const { collectForm } = require('../public/js/sidebar.js');
+    const off = field('1', true);
+    const data = collectForm(form({
+      living: { checked: true, disabled: true }, spouseLiving: { checked: true, disabled: true },
+      birth: off, death: off, spouseBirth: off, spouseDeath: off, seq: off, notes: off,
+    }));
+    expect(Object.keys(data).sort()).toEqual(['gender', 'name_en', 'name_hi', 'spouse_en', 'spouse_gender', 'spouse_hi']);
+  });
+
+  test('clears spouse names when unmarried', () => {
+    const { collectForm } = require('../public/js/sidebar.js');
+    const data = collectForm(form({ married: { checked: false } }));
+    expect(data).toMatchObject({ spouse_en: null, spouse_hi: null, spouse_gender: null });
+    expect(data).not.toHaveProperty('spouse_birth_year');
+  });
+});
+
+describe('Phase E1: transliterate.js edge cases', () => {
+  let input;
+  let output;
+  let chips;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    installFakeDom();
+    [input, chips, output] = ['input', 'div', 'input'].map((tag) => document.createElement(tag));
+    document.body.append(input, chips, output);
+  });
+  afterEach(() => { jest.useRealTimers(); });
+
+  const type = async (value) => {
+    input.value = value;
+    input.dispatchEvent({ type: 'input', isComposing: false });
+    await jest.advanceTimersByTimeAsync(600);
+  };
+  const attach = (translit) => {
+    require('../public/js/transliterate.js').attachTransliterate(input, output, { isMock: false, translit });
+  };
+
+  test('debounces fast typing into one request and reuses a cached answer', async () => {
+    const translit = jest.fn().mockResolvedValue({ options: ['सूरज'] });
+    attach(translit);
+    for (const partial of ['S', 'Su', 'Sur']) {
+      input.value = partial;
+      input.dispatchEvent({ type: 'input', isComposing: false });
+      jest.advanceTimersByTime(100);
+    }
+    await type('Suraj');
+    await type('');
+    await type('Suraj');
+    expect(translit.mock.calls).toEqual([['Suraj']]);
+  });
+
+  test('never overwrites Hindi the user already typed', async () => {
+    output.value = 'मेरा नाम';
+    attach(jest.fn().mockResolvedValue({ options: ['गीता', 'गीत'] }));
+    await type('Geeta');
+    expect(output.value).toBe('मेरा नाम');
+    expect(chips.querySelectorAll('.chip').map((c) => c.textContent)).toEqual(['गीता', 'गीत']);
+    chips.querySelectorAll('.chip')[1].dispatchEvent({ type: 'click' });
+    expect(output.value).toBe('गीत');
+  });
+
+  test('an answer that arrives after the field is cleared is discarded', async () => {
+    let resolve;
+    attach(() => new Promise((r) => { resolve = r; }));
+    await type('Mohan');
+    await type('');
+    resolve({ options: ['मोहन'] });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(output.value).toBe('');
+    expect(chips.children).toHaveLength(0);
+  });
+
+  test('shows a hint when the service fails or has nothing to offer, and does not cache either', async () => {
+    const translit = jest.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue({ options: [] });
+    attach(translit);
+    await type('Zubin');
+    expect(chips.textContent).toMatch(/unavailable/i);
+    await type('');
+    await type('Zubin');
+    expect(chips.textContent).toMatch(/no suggestions/i);
+    expect(translit).toHaveBeenCalledTimes(2);
+    expect(output.value).toBe('');
+  });
+});
+
+describe('Phase E1: node-metrics.js', () => {
+  let metrics;
+  beforeEach(() => {
+    installFakeDom(); // no canvas context, so widths use the fixed per-character estimate
+    jest.isolateModules(() => { metrics = require('../public/js/node-metrics.js'); });
+  });
+
+  test('formats whichever years are known', () => {
+    const { formatYears } = metrics;
+    expect([formatYears(1900, 1980), formatYears(1900), formatYears(null, 1980), formatYears()])
+      .toEqual(['1900 – 1980', 'b. 1900', 'd. 1980', '']);
+  });
+
+  test('wraps long names without losing words and caps the number of lines', () => {
+    const name = 'Raghunandan Prasad Verma Chandrashekhar Mishra Suryavanshi';
+    const { nameLines, width } = metrics.boxSpec(name);
+    expect(nameLines).toHaveLength(metrics.M.MAX_NAME_LINES);
+    expect(nameLines.join(' ')).toBe(name);
+    expect(width).toBe(metrics.M.MAX_W);
+    expect(metrics.boxSpec('').nameLines).toEqual(['']);
+  });
+
+  test('a couple is as wide as both boxes plus the gap, with the spouse gender inferred', () => {
+    const couple = metrics.cardSpec({ name_en: 'Asha', gender: 'F', spouse_en: 'Vikram' }, 'en');
+    expect(couple.isCouple).toBe(true);
+    expect(couple.width).toBe(couple.person.box.width + metrics.M.COUPLE_GAP + couple.spouse.box.width);
+    expect(couple.spouse).toMatchObject({ gender: 'M', offsetX: couple.person.box.width + metrics.M.COUPLE_GAP });
+    expect(metrics.cardSpec({ name_en: 'Asha' }, 'en').isCouple).toBe(false);
+  });
+
+  test('uses Hindi names in HI mode with an English fallback', () => {
+    const { nameFor, spouseNameFor } = metrics;
+    const p = { name_en: 'Asha', name_hi: 'आशा', spouse_en: 'Vikram' };
+    expect([nameFor(p, 'hi'), nameFor(p, 'en'), nameFor({ name_en: 'Asha' }, 'hi')]).toEqual(['आशा', 'Asha', 'Asha']);
+    expect(spouseNameFor(p, 'hi')).toBe('Vikram');
+  });
+
+  test('widthMap lets only the focal person grow past the standard width', () => {
+    const person = (id) => ({ id, name_en: 'Raghunandan Verma' });
+    const widths = metrics.widthMap([person('focal'), person('other')], 'en', 'focal');
+    expect(widths.other).toBe(metrics.M.MAX_W);
+    expect(widths.focal).toBeGreaterThan(widths.other);
+    expect(widths.focal).toBeLessThanOrEqual(metrics.M.MAX_W_EMPH);
+  });
+});
+
+describe('Phase E1: LocalMockClient', () => {
+  const SEED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'demo', 'seed.json'), 'utf8'));
+  const idOf = (name) => SEED.persons.find((p) => p.name_en === name).id;
+  const LIVING = 'Rajendra Verma';
+
+  function createClients(sessionStorage = createMemoryStorage()) {
+    const { LocalMockClient } = require('../public/js/clients/local-mock-client.js');
+    const shared = {
+      sessionStorage, storage: createMemoryStorage(), seedData: SEED,
+      fetchImpl: () => { throw new Error('demo mode must not use the network'); },
+    };
+    return {
+      visitor: new LocalMockClient({ ...shared, mode: 'tree' }),
+      admin: new LocalMockClient({ ...shared, mode: 'admin' }),
+    };
+  }
+
+  test('rejects cycles and unknown people', async () => {
+    const { admin } = createClients();
+    const { relationships } = await admin.getTree();
+    const { parent_id: parent, child_id: child } = relationships[0];
+    await expect(admin.createRelationship(child, parent)).rejects.toMatchObject({ status: 400 });
+    await expect(admin.createRelationship(parent, parent)).rejects.toMatchObject({ status: 400 });
+    await expect(admin.updatePerson('missing', { name_en: 'X' })).rejects.toMatchObject({ status: 404 });
+    expect((await admin.getTree()).relationships).toEqual(relationships);
+  });
+
+  test('a visitor never sees notes or living years, while the demo admin does', async () => {
+    const { visitor, admin } = createClients();
+    await admin.updatePerson(idOf(LIVING), { notes: 'private', birth_year: 1971 });
+    const find = async (client) => (await client.getTree()).persons.find((p) => p.id === idOf(LIVING));
+    expect(await find(admin)).toMatchObject({ notes: 'private', birth_year: 1971 });
+    const seen = await find(visitor);
+    expect(seen.birth_year).toBeNull();
+    expect(seen).not.toHaveProperty('notes');
+    expect(JSON.stringify(await visitor.appliedChanges())).not.toMatch(/private|:1971[,}]/);
+  });
+
+  test('reverting a deletion restores the person and their links; a second revert is refused', async () => {
+    const { admin } = createClients();
+    const byId = (a, b) => a.id.localeCompare(b.id);
+    const before = await admin.getTree();
+    await admin.deletePerson(idOf(LIVING));
+    expect((await admin.getTree()).relationships.length).toBeLessThan(before.relationships.length);
+
+    const [deletion] = await admin.listChanges('applied');
+    await admin.revert(deletion.id);
+    const after = await admin.getTree();
+    expect(after.persons.sort(byId)).toEqual(before.persons.sort(byId));
+    expect(after.relationships.sort(byId)).toEqual(before.relationships.sort(byId));
+    await expect(admin.revert(deletion.id)).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('saves a shorter lineage and keeps the focal person\'s descendants', async () => {
+    const { admin } = createClients();
+    const { ancestors, focal } = await admin.getLineage();
+    expect(ancestors).toHaveLength(3);
+    const saved = await admin.setLineage([ancestors[0], { name_en: 'New Elder' }]);
+    expect(saved.ancestors.map((a) => a.name_en)).toEqual([ancestors[0].name_en, 'New Elder']);
+    expect(saved.focal.id).toBe(focal.id);
+    expect((await admin.getTree()).persons).toHaveLength(SEED.persons.length - 1);
+  });
+
+  test('corrupt session data falls back to a fresh copy of the seed', async () => {
+    const { visitor } = createClients(createMemoryStorage({ 'vanshavali:mock:state': '{broken' }));
+    expect((await visitor.getTree()).persons).toHaveLength(SEED.persons.length);
+  });
+});
