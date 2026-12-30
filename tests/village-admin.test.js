@@ -89,6 +89,7 @@ function createFakeEl(tag, doc) {
     disabled: false,
     hidden: false,
     selected: false,
+    scrollTop: 0,
     style: {},
     attributes: {},
     dataset: {},
@@ -261,6 +262,14 @@ describe('Phase D2: Village-Admin Console (/:slug/admin and /mock/admin)', () =>
     const jsRes = await request(app).get('/js/admin/village-admin.js');
     expect(jsRes.status).toBe(200);
     expect(jsRes.headers['content-type']).toMatch(/javascript/);
+
+    const curationRes = await request(app).get('/js/admin/village-admin-curation.js');
+    expect(curationRes.status).toBe(200);
+    expect(curationRes.headers['content-type']).toMatch(/javascript/);
+
+    const peopleRes = await request(app).get('/js/admin/village-admin-people.js');
+    expect(peopleRes.status).toBe(200);
+    expect(peopleRes.headers['content-type']).toMatch(/javascript/);
   });
 
   test('splitTree honors ancestorStripEnabled=false and explicit focalPersonId while staying backward-compatible', () => {
@@ -591,5 +600,327 @@ describe('Phase D2: Village-Admin Console (/:slug/admin and /mock/admin)', () =>
     await flushMicrotasks();
     expect(root.querySelector('#lin-save').disabled).toBe(true);
     expect(root.querySelector('#lineage-box').textContent).toMatch(/Select a focal person/i);
+  });
+});
+
+describe('Phase D3: Structured Moderation Queue, People Manager & Attributed History', () => {
+  test('Moderation Queue uses structured Edit & approve form (no raw JSON textarea), prefills merged before+proposed fields, and refreshes People + Lineage on approve', async () => {
+    const { createVillageAdminApp } = require('../public/js/admin/village-admin.js');
+    const { doc, root, demoBanner } = createFakeDom();
+    const sessionStore = createMemoryStorage();
+    const localStore = createMemoryStorage();
+    const visitorClient = new LocalMockClient({
+      mode: 'tree', seedData: SEED, sessionStorage: sessionStore, storage: localStore,
+    });
+    const adminClient = new LocalMockClient({
+      mode: 'admin', seedData: SEED, sessionStorage: sessionStore, storage: localStore,
+    });
+
+    const targetPerson = SEED.persons.find((p) => p.id === SEED.focal_person_id);
+    // Submit a public update via visitor client (with moderation ON -> pending queue)
+    const pending = await visitorClient.submitChange({
+      op_type: 'update',
+      entity: 'person',
+      target_id: targetPerson.id,
+      payload: { name_en: 'Raghavendra Prasad Verma', spouse_en: 'Savitri Devi Verma' },
+      submitter_note: 'Corrected full name',
+    });
+    expect(pending.status).toBe('pending');
+
+    const getLineageSpy = jest.spyOn(adminClient, 'getLineage');
+    const va = createVillageAdminApp({
+      root, doc, win: { confirm: () => true, location: { reload: jest.fn() } },
+      client: adminClient, slug: 'mock', demoBanner,
+    });
+    await va.boot();
+    getLineageSpy.mockClear();
+
+    // No raw JSON textarea anywhere in queue
+    expect(root.querySelector('#queue-box .q-payload')).toBeNull();
+    expect(root.querySelector('#queue-box .q-raw')).toBeNull();
+
+    // Click "Edit & approve" -> opens structured person form prefilled with merged before + proposed fields
+    const editApproveBtn = root.querySelector('#queue-box [data-q-edit]');
+    expect(editApproveBtn).not.toBeNull();
+    await editApproveBtn.dispatch('click');
+    await flushMicrotasks();
+
+    const editForm = root.querySelector('#queue-box .q-edit-form');
+    expect(editForm).not.toBeNull();
+    // Proposed fields win over before; untouched before fields stay prefilled
+    expect(editForm.querySelector('[name="name_en"]').value).toBe('Raghavendra Prasad Verma');
+    expect(editForm.querySelector('[name="spouse_en"]').value).toBe('Savitri Devi Verma');
+    expect(editForm.querySelector('[name="name_hi"]').value).toBe(targetPerson.name_hi || '');
+    expect(editForm.querySelector('[name="birth_year"]').value).toBe(String(targetPerson.birth_year));
+
+    // Admin refines name_en and adds admin notes, then submits structured form
+    editForm.querySelector('[name="name_en"]').value = 'Raghavendra P. Verma';
+    editForm.querySelector('[name="notes"]').value = 'Verified with family records';
+    await editForm.dispatch('submit');
+    await flushMicrotasks();
+
+    // Queue cleared, People list + focal dropdown + Lineage all refreshed immediately
+    expect(root.querySelectorAll('#queue-box .q-card')).toHaveLength(0);
+    expect(root.querySelector('#people-box').textContent).toContain('Raghavendra P. Verma');
+    expect(root.querySelector('#tp-focal').textContent).toContain('Raghavendra P. Verma');
+    expect(getLineageSpy).toHaveBeenCalled();
+
+    const updatedTree = await adminClient.getTree();
+    const savedPerson = updatedTree.persons.find((p) => p.id === targetPerson.id);
+    expect(savedPerson.name_en).toBe('Raghavendra P. Verma');
+    expect(savedPerson.spouse_en).toBe('Savitri Devi Verma');
+    expect(savedPerson.notes).toBe('Verified with family records');
+  });
+
+  test('People Manager supports Add Person, cycle-safe Re-parent, spouse+name search, parent/generation metadata, filtered count, and preserves filter & scroll on save', async () => {
+    const { createVillageAdminApp } = require('../public/js/admin/village-admin.js');
+    const { doc, root, demoBanner } = createFakeDom();
+    const client = new LocalMockClient({
+      mode: 'admin',
+      seedData: SEED,
+      sessionStorage: createMemoryStorage(),
+      storage: createMemoryStorage(),
+    });
+
+    const va = createVillageAdminApp({
+      root, doc, win: { confirm: () => true, location: { reload: jest.fn() } },
+      client, slug: 'mock', demoBanner,
+    });
+    await va.boot();
+
+    // Displays parent name and generation badge on rows
+    const peopleText = root.querySelector('#people-box').textContent;
+    expect(peopleText).toMatch(/Gen \d+/);
+    expect(peopleText).toContain('Parent:');
+
+    // Search matches spouse name and updates filtered count
+    const filterInput = root.querySelector('#people-filter');
+    const spouseTarget = SEED.persons.find((p) => p.spouse_en);
+    filterInput.value = spouseTarget.spouse_en.split(' ')[0];
+    await filterInput.dispatch('input');
+
+    const visibleRows = root.querySelectorAll('#people-box .people-row').filter((r) => !r.hidden);
+    expect(visibleRows.length).toBeGreaterThanOrEqual(1);
+    expect(visibleRows.some((r) => r.textContent.includes(spouseTarget.name_en))).toBe(true);
+    const filteredCountEl = root.querySelector('#people-filtered-count');
+    expect(filteredCountEl).not.toBeNull();
+    expect(filteredCountEl.textContent).toContain(`${visibleRows.length} of ${SEED.persons.length}`);
+
+    // Set scrollTop, open Edit on the matching person, save, and verify filter + scrollTop are preserved
+    const listEl = root.querySelector('#people-box .people-list');
+    listEl.scrollTop = 145;
+    await listEl.dispatch('scroll');
+
+    const editBtn = visibleRows[0].querySelector('[data-edit]');
+    await editBtn.dispatch('click');
+    await flushMicrotasks();
+
+    const notesEl = root.querySelector('#pe-notes');
+    notesEl.value = 'Preserved filter check';
+    await root.querySelector('#people-edit-form').dispatch('submit');
+    await flushMicrotasks();
+
+    expect(root.querySelector('#people-filter').value).toBe(spouseTarget.spouse_en.split(' ')[0]);
+    expect(root.querySelector('#people-box .people-list').scrollTop).toBe(145);
+
+    // Clear filter and test Add Person directly from Village Admin
+    const fAfter = root.querySelector('#people-filter');
+    fAfter.value = '';
+    await fAfter.dispatch('input');
+
+    const addBtn = root.querySelector('#btn-add-person');
+    expect(addBtn).not.toBeNull();
+    await addBtn.dispatch('click');
+    await flushMicrotasks();
+
+    const addForm = root.querySelector('#people-add-form');
+    expect(addForm).not.toBeNull();
+    addForm.querySelector('#pe-name_en').value = 'Aarav Verma';
+    addForm.querySelector('#pe-parent').value = SEED.focal_person_id;
+    await addForm.dispatch('submit');
+    await flushMicrotasks();
+
+    const afterAddTree = await client.getTree();
+    const added = afterAddTree.persons.find((p) => p.name_en === 'Aarav Verma');
+    expect(added).toBeDefined();
+    expect(afterAddTree.relationships.some((r) => r.parent_id === SEED.focal_person_id && r.child_id === added.id)).toBe(true);
+    expect(root.querySelector('#people-box').textContent).toContain('Aarav Verma');
+
+    // Re-parent Aarav Verma to a different parent directly in People Manager
+    const newParent = SEED.persons.find((p) => p.id !== SEED.focal_person_id && p.id !== added.id);
+    const reparentBtn = root.querySelector(`#people-box [data-reparent="${added.id}"]`);
+    expect(reparentBtn).not.toBeNull();
+    await reparentBtn.dispatch('click');
+    await flushMicrotasks();
+
+    const reparentSelect = root.querySelector('#people-box .reparent-select');
+    expect(reparentSelect).not.toBeNull();
+    // Self must not be an option
+    expect(reparentSelect.querySelectorAll('option').some((o) => o.value === added.id)).toBe(false);
+    reparentSelect.value = newParent.id;
+    await root.querySelector('#people-box .reparent-form').dispatch('submit');
+    await flushMicrotasks();
+
+    const afterReparent = await client.getTree();
+    expect(afterReparent.relationships.some((r) => r.parent_id === newParent.id && r.child_id === added.id)).toBe(true);
+    expect(afterReparent.relationships.some((r) => r.parent_id === SEED.focal_person_id && r.child_id === added.id)).toBe(false);
+  });
+
+  test('History supports cursor pagination ("Load more"), resolved_by attribution, distinct badges, Rejected filter tab, and delegated Revert refreshing People + Lineage', async () => {
+    const { createVillageAdminApp } = require('../public/js/admin/village-admin.js');
+    const { doc, root, demoBanner } = createFakeDom();
+
+    const page1Applied = [
+      {
+        id: 'chg-admin-1',
+        op_type: 'update',
+        entity: 'person',
+        target_id: 'p-1',
+        status: 'applied',
+        client_token: null,
+        resolved_by: 'adm-1',
+        resolved_by_username: 'suryapur_admin',
+        payload: { name_en: 'Devendra Verma' },
+        before_snapshot: { name_en: 'Dev Verma' },
+        after_snapshot: { name_en: 'Devendra Verma' },
+        submitted_at: '2026-12-31T10:00:00.000Z',
+        resolved_at: '2026-12-31T10:00:00.000Z',
+      },
+      {
+        id: 'chg-pub-2',
+        op_type: 'update',
+        entity: 'person',
+        target_id: 'p-1',
+        status: 'applied',
+        client_token: '11111111-1111-4111-8111-111111111111',
+        resolved_by: 'adm-2',
+        resolved_by_username: 'chief_curator',
+        payload: { birth_year: 1948 },
+        before_snapshot: { name_en: 'Devendra Verma', birth_year: 1949 },
+        after_snapshot: { name_en: 'Devendra Verma', birth_year: 1948 },
+        submitted_at: '2026-12-31T09:00:00.000Z',
+        resolved_at: '2026-12-31T09:05:00.000Z',
+      },
+    ];
+    const page2Applied = [
+      {
+        id: 'chg-rev-audit-3',
+        op_type: 'update',
+        entity: 'person',
+        target_id: 'p-1',
+        status: 'applied',
+        client_token: null,
+        resolved_by: 'adm-2',
+        resolved_by_username: 'chief_curator',
+        payload: { reverted_change_id: 'chg-old-0' },
+        before_snapshot: { name_en: 'Bad Name' },
+        after_snapshot: { name_en: 'Dev Verma' },
+        submitted_at: '2026-12-31T08:00:00.000Z',
+        resolved_at: '2026-12-31T08:00:00.000Z',
+      },
+    ];
+    const rejectedItems = [
+      {
+        id: 'chg-rej-4',
+        op_type: 'update',
+        entity: 'person',
+        target_id: 'p-1',
+        status: 'rejected',
+        client_token: '22222222-2222-4222-8222-222222222222',
+        resolved_by: 'adm-1',
+        resolved_by_username: 'suryapur_admin',
+        payload: { name_en: 'Spam Name' },
+        submitted_at: '2026-12-31T07:00:00.000Z',
+        resolved_at: '2026-12-31T07:10:00.000Z',
+      },
+    ];
+
+    const api = {
+      isMock: false,
+      slug: 'suryapur',
+      authStatus: jest.fn(async () => ({ authed: true, is_village_admin: true, username: 'suryapur_admin', role: 'village_admin' })),
+      getSettings: jest.fn(async () => ({
+        title_en: 'Suryapur Vanshavali',
+        title_hi: null,
+        focal_person_id: 'p-1',
+        ancestor_strip_enabled: true,
+        ancestor_era_caption: null,
+        moderation_enabled: true,
+        show_years_deceased: true,
+        show_birth_year_living: false,
+        passcode: { has_passcode: false, require_for_view: false, require_for_edit: false, passcode_version: 1 },
+      })),
+      getTree: jest.fn(async () => ({
+        tree: { id: 't-1', title_en: 'Suryapur Vanshavali' },
+        persons: [{ id: 'p-1', name_en: 'Devendra Verma', gender: 'M', deceased: false }],
+        relationships: [],
+      })),
+      listPersons: jest.fn(async () => [{ id: 'p-1', name_en: 'Devendra Verma', gender: 'M', deceased: false }]),
+      getLineage: jest.fn(async () => ({ ancestors: [], focal: { id: 'p-1', name_en: 'Devendra Verma' } })),
+      listChangesPage: jest.fn(async (status, opts = {}) => {
+        if (status === 'pending') return { items: [], next_cursor: null };
+        if (status === 'applied') {
+          if (!opts.cursor) return { items: page1Applied, next_cursor: 'cur-page-2' };
+          if (opts.cursor === 'cur-page-2') return { items: page2Applied, next_cursor: null };
+        }
+        if (status === 'reverted') return { items: [], next_cursor: null };
+        if (status === 'rejected') return { items: rejectedItems, next_cursor: null };
+        return { items: [], next_cursor: null };
+      }),
+      revert: jest.fn(async (id) => ({ id, status: 'reverted', skipped_relationships: 0 })),
+    };
+
+    const va = createVillageAdminApp({ root, doc, win: { confirm: () => true }, client: api, slug: 'suryapur', demoBanner });
+    await va.boot();
+
+    // First page shows attribution and distinct badges for direct admin edit vs approved public edit
+    const histText = root.querySelector('#history-box').textContent;
+    expect(histText).toContain('by suryapur_admin');
+    expect(histText).toContain('by chief_curator');
+    expect(histText).toMatch(/admin edit/i);
+    expect(histText).toMatch(/approved public/i);
+
+    // Cursor pagination: "Load more" fetches next_cursor and appends revert audit row with Revert badge
+    const loadMoreBtn = root.querySelector('#history-load-more');
+    expect(loadMoreBtn).not.toBeNull();
+    expect(loadMoreBtn.hidden).toBe(false);
+    await loadMoreBtn.dispatch('click');
+    await flushMicrotasks();
+
+    expect(api.listChangesPage).toHaveBeenCalledWith('applied', expect.objectContaining({ cursor: 'cur-page-2' }));
+    expect(root.querySelectorAll('#history-box .h-card')).toHaveLength(3);
+    const revertAuditCard = root.querySelectorAll('#history-box .h-card')[2];
+    expect(revertAuditCard.textContent).toMatch(/revert/i);
+    expect(revertAuditCard.textContent).toContain('by chief_curator');
+    // No more pages -> Load more hidden
+    expect(root.querySelector('#history-load-more')).toBeNull();
+
+    // Delegated click listener check: individual [data-revert] buttons have 0 direct click listeners
+    const firstRevertBtn = root.querySelector('#history-box [data-revert="chg-admin-1"]');
+    expect(firstRevertBtn).not.toBeNull();
+    expect(firstRevertBtn._getListeners('click')).toHaveLength(0);
+
+    // Clicking [data-revert] triggers delegated revert and refreshes People + Lineage
+    api.getTree.mockClear();
+    api.getLineage.mockClear();
+    await firstRevertBtn.dispatch('click');
+    await flushMicrotasks();
+
+    expect(api.revert).toHaveBeenCalledWith('chg-admin-1');
+    expect(api.getTree).toHaveBeenCalled();
+    expect(api.getLineage).toHaveBeenCalled();
+
+    // Switch to Rejected filter tab -> displays rejected change with admin attribution and Rejected badge
+    const rejTab = root.querySelector('#history-box [data-history-tab="rejected"]');
+    expect(rejTab).not.toBeNull();
+    await rejTab.dispatch('click');
+    await flushMicrotasks();
+
+    expect(api.listChangesPage).toHaveBeenCalledWith('rejected', expect.any(Object));
+    const rejCards = root.querySelectorAll('#history-box .h-card');
+    expect(rejCards).toHaveLength(1);
+    expect(rejCards[0].textContent).toContain('by suryapur_admin');
+    expect(rejCards[0].textContent).toMatch(/rejected/i);
+    expect(rejCards[0].querySelector('[data-revert]')).toBeNull();
   });
 });

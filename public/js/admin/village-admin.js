@@ -358,7 +358,11 @@ export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner
 
     curation = createCurationController({
       doc, win, client, h, setMsg, withBusy, onUnauthorized: handleUnauthorized,
-      onPeopleUpdated: (list) => { state.people = list; populateFocalDropdown(); }, onDataMutated: () => reloadLineage(),
+      onPeopleUpdated: (list) => { state.people = list; populateFocalDropdown(); },
+      onDataMutated: async () => {
+        try { state.settings = { ...state.settings, ...(await client.getSettings()) }; if (refs.headerTitle) refs.headerTitle.textContent = `${state.settings.title_en || slug} · Admin`; } catch { /* ignore */ }
+        await reloadLineage();
+      },
     });
     refs = { headerTitle, focalSelect, lineageCard, lineageBox };
     root.append(
