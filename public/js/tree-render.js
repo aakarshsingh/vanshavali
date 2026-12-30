@@ -64,8 +64,14 @@ function renderTree(state) {
   }
   if (hint) hint.style.display = 'none';
 
+  const splitOpts = tree
+    ? {
+      focalPersonId: tree.focal_person_id || null,
+      ancestorStripEnabled: tree.ancestor_strip_enabled !== false,
+    }
+    : undefined;
   const split = (typeof splitTree === 'function')
-    ? splitTree(persons, relationships)
+    ? splitTree(persons, relationships, splitOpts)
     : { ancestorChain: [], focalId: null, descendantPersons: persons, descendantRelationships: relationships };
 
   const { ancestorChain, focalId } = split;
@@ -93,9 +99,12 @@ function renderTree(state) {
   const nodeH = layout[0].height; // uniform across the tree
   const layoutMap = Object.fromEntries(layout.map(n => [n.id, n]));
 
-  // True genealogical depth from the focal person (parent_depth + 1) — drives
+  // True genealogical depth from the rendered root (parent_depth + 1) — drives
   // both the generation colour and the generation bands (NOT the rendered row).
-  const depthById = computeDepths(focalId, descendantRelationships);
+  const depthRoot = (tree && tree.ancestor_strip_enabled === false && layout[0])
+    ? layout[0].id
+    : focalId;
+  const depthById = computeDepths(depthRoot, descendantRelationships);
 
   const maxX = Math.max(...layout.map(n => n.x + n.width));
   const maxY = Math.max(...layout.map(n => n.y + nodeH));
