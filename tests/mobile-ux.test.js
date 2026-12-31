@@ -526,6 +526,40 @@ describe('Phase C2: bottom-sheet.js lineage highlight, dimming, and touch action
     expect(sheet.hidden).toBe(true);
     expect(svg.classList.contains('has-lineage-focus')).toBe(false);
   });
+
+  test('lists children in the same order as the tree, not the stored order', () => {
+    const doc = installFakeDom({ innerWidth: 390, innerHeight: 844 });
+    const backdrop = doc.createElement('div');
+    backdrop.id = 'bottom-sheet-backdrop';
+    const sheet = doc.createElement('section');
+    sheet.id = 'person-sheet';
+    doc.body.append(backdrop, sheet);
+    global.window.compareSiblings = require('../public/js/tree-layout.js').compareSiblings;
+
+    const { resetStore, setState } = require('../public/js/store.js');
+    const { openBottomSheet } = require('../public/js/bottom-sheet.js');
+    resetStore();
+    setState({
+      locked: true,
+      lang: 'en',
+      persons: [
+        { id: 'root', name_en: 'Mahendra' },
+        { id: 'undated', name_en: 'Undated' },
+        { id: 'younger', name_en: 'Younger', birth_year: 1970 },
+        { id: 'older', name_en: 'Older', birth_year: 1960 },
+        { id: 'numbered', name_en: 'Numbered', birth_year: 1980, sequence: 1 },
+      ],
+      relationships: ['undated', 'younger', 'older', 'numbered']
+        .map((id) => ({ parent_id: 'root', child_id: id })),
+    });
+
+    openBottomSheet('root');
+    const text = sheet.textContent;
+    const shown = ['Undated', 'Younger', 'Older', 'Numbered']
+      .sort((a, b) => text.indexOf(a) - text.indexOf(b));
+    expect(text).toContain('Children (4)');
+    expect(shown).toEqual(['Numbered', 'Older', 'Younger', 'Undated']);
+  });
 });
 
 describe('Phase C2: viewport clamping for context menu, Help popover, and Search navigation', () => {

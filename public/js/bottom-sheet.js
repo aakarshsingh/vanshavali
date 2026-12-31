@@ -144,6 +144,8 @@ export function openBottomSheet(personId) {
     .filter((r) => r.parent_id === personId)
     .map((r) => personMap[r.child_id])
     .filter(Boolean);
+  // Same order as the tree. compareSiblings is a page global from tree-layout.js.
+  if (window.compareSiblings) children.sort(window.compareSiblings);
 
   sheet.textContent = '';
 
