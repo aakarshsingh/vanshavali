@@ -109,7 +109,7 @@ async function deletePerson(id) {
 
 async function updateTitle(field, value) {
   if (_isQueued()) {
-    return _queue({ op_type: 'update', entity: 'tree', payload: { [field]: value } });
+    return _queue({ op_type: 'update', entity: 'tree', target_id: _state().tree && _state().tree.id, payload: { [field]: value } });
   }
   const { tree } = await api.patchTree({ [field]: value });
   return { tree };

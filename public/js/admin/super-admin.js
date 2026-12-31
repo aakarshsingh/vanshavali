@@ -54,6 +54,7 @@ export function createSuperApi(fetchImpl = (...args) => fetch(...args)) {
     listAdmins: async () => (await req('GET', '/admins')).admins || [],
     createAdmin: async (payload) => (await req('POST', '/admins', payload)).admin,
     updateAdmin: async (id, payload) => (await req('PATCH', `/admins/${encodeURIComponent(id)}`, payload)).admin,
+    deleteAdmin: (id) => req('DELETE', `/admins/${encodeURIComponent(id)}`),
   };
 }
 
@@ -215,18 +216,23 @@ export function createSuperAdminApp({ root, doc, win, api }) {
       const toggleBtn = a.is_active
         ? h('button', { type: 'button', class: 'btn btn-danger', 'data-disable': a.id, text: 'Disable' })
         : h('button', { type: 'button', class: 'btn btn-ghost', 'data-enable': a.id, text: 'Re-enable' });
-      toggleBtn.addEventListener('click', async () => {
-        if (a.is_active && win && typeof win.confirm === 'function' && !win.confirm(`Disable "${a.username}" and revoke all active sessions immediately?`)) return;
+      const onClick = (btn, busyText, question, action, doneText) => btn.addEventListener('click', async () => {
+        if (question && win && typeof win.confirm === 'function' && !win.confirm(question)) return;
         setMsg(statusEl, '');
         try {
-          await withBusy(toggleBtn, 'Updating…', async () => {
-            await api.updateAdmin(a.id, { is_active: !a.is_active });
-            await reloadData();
-            setMsg(statusEl, a.is_active ? `Disabled "${a.username}" and revoked active sessions immediately.` : `Re-enabled "${a.username}".`, 'form-ok');
-          });
+          await withBusy(btn, busyText, async () => { await action(); await reloadData(); setMsg(statusEl, doneText, 'form-ok'); });
         } catch (err) { if (!handleUnauthorized(err)) setMsg(statusEl, err.message, 'form-error'); }
       });
+      onClick(toggleBtn, 'Updating…', a.is_active && `Disable "${a.username}" and revoke all active sessions immediately?`,
+        () => api.updateAdmin(a.id, { is_active: !a.is_active }),
+        a.is_active ? `Disabled "${a.username}" and revoked active sessions immediately.` : `Re-enabled "${a.username}".`);
       actions.append(toggleBtn);
+      if (!isSuper) {
+        const deleteBtn = h('button', { type: 'button', class: 'btn btn-danger', 'data-delete': a.id, text: 'Delete' });
+        onClick(deleteBtn, 'Deleting…', `Delete "${a.username}" permanently? This cannot be undone. Family data and history stay, but history will no longer show this admin's name.`,
+          () => api.deleteAdmin(a.id), `Deleted "${a.username}".`);
+        actions.append(deleteBtn);
+      }
     }
     const row = h('div', { class: a.is_active ? 'super-row' : 'super-row super-row--inactive' }, [
       h('div', { class: 'super-row-main' }, [

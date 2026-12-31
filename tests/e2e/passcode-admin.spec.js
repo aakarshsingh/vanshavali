@@ -7,8 +7,14 @@ const SUPER = { username: 'e2e-super', password: process.env.E2E_BOOTSTRAP_TOKEN
 const PASSCODE = 'mango-tree';
 const card = (page, name) => page.locator(`#tree-viewport .node[data-name-en="${name}"]`);
 
+// Rate limits count per address, so every simulated person gets a private one of
+// their own. Sharing localhost would add up all visitors and trip the limits.
+const ownAddress = () => ({ 'X-Forwarded-For': `10.${[...crypto.randomBytes(3)].join('.')}` });
+
 let api;
 let village;
+
+test.use({ extraHTTPHeaders: async ({}, use) => use(ownAddress()) });
 
 async function call(method, path, data) {
   const res = await api[method](path, { data });
@@ -17,7 +23,7 @@ async function call(method, path, data) {
 }
 
 test.beforeAll(async ({}, testInfo) => {
-  api = await request.newContext({ baseURL: testInfo.project.use.baseURL });
+  api = await request.newContext({ baseURL: testInfo.project.use.baseURL, extraHTTPHeaders: ownAddress() });
   // The first worker creates the super-admin and later workers sign in.
   const created = await api.post('/api/super/auth/bootstrap', {
     data: { bootstrap_token: process.env.E2E_BOOTSTRAP_TOKEN, ...SUPER },
@@ -39,16 +45,18 @@ test.beforeEach(async () => {
 });
 
 async function newVisitor(browser, contextOptions) {
-  const context = await browser.newContext(contextOptions);
+  const context = await browser.newContext({ ...contextOptions, extraHTTPHeaders: ownAddress() });
   return context.newPage();
 }
 
 async function signInAsAdmin(page) {
   await page.goto(`/${village.slug}/admin`);
+  await expect(page).toHaveTitle('Village Admin · Vanshavali');
   await page.locator('#va-user').fill(village.admin.username);
   await page.locator('#va-pass').fill(village.admin.password);
   await page.locator('#va-submit').click();
   await expect(page.locator('#passcode-card')).toBeVisible();
+  await expect(page).toHaveTitle(`${village.title} · Admin`);
 }
 
 async function savePasscode(page, passcode, { view, edit }) {
@@ -77,6 +85,7 @@ test('View passcode hides the village until unlocked, and changing it locks visi
   const gate = visitor.locator('#passcode-gate');
   await expect(gate).toContainText('Protected Vanshavali');
   await expect(visitor.locator('body')).not.toContainText(village.title);
+  await expect(visitor).toHaveTitle('Vanshavali / वंशावली');
   await expect(card(visitor, 'Gopal Verma')).toHaveCount(0);
   expect((await visitor.request.get(`/api/v/${village.slug}/tree`)).status()).toBe(401);
 
@@ -87,6 +96,8 @@ test('View passcode hides the village until unlocked, and changing it locks visi
   await gate.locator('input').fill(PASSCODE);
   await gate.getByRole('button', { name: 'Unlock' }).click();
   await expect(card(visitor, 'Gopal Verma')).toBeVisible();
+  // This village has no Hindi title, so there is no slash either.
+  await expect(visitor).toHaveTitle(village.title);
   await visitor.reload();
   await expect(card(visitor, 'Gopal Verma')).toBeVisible();
 
@@ -170,6 +181,57 @@ test('visitor suggestions are approved with edits, rejected and reverted by the 
   await bystander.reload();
   await expect(card(bystander, 'Gopal Verma')).toBeVisible();
   await expect(card(bystander, 'Suresh Kumar Verma')).toHaveCount(0);
+  await visitor.context().close();
+  await bystander.context().close();
+});
+
+test('visitor title suggestions reach the queue and can be approved, rejected and reverted', async ({ page, browser, contextOptions }) => {
+  page.on('dialog', (dialog) => dialog.accept());
+  const visitor = await newVisitor(browser, contextOptions);
+  await visitor.goto(`/${village.slug}`);
+  await expect(visitor).toHaveTitle(village.title);
+  await visitor.locator('#btn-lock').click();
+
+  const suggestTitle = async (title) => {
+    await visitor.evaluate(() => window.editTitle());
+    const dialog = visitor.locator('#title-edit-dialog');
+    await dialog.locator('input').fill(title);
+    await dialog.getByRole('button').last().click();
+    await expect(dialog).toBeHidden();
+  };
+  const newTitle = `${village.title} Lineage`;
+  const hindiTitle = 'चंदनपुर वंशावली';
+  await suggestTitle('Unwanted Title');
+  await expect(visitor.locator('#toast')).toHaveText('Submitted to admin for approval');
+  await suggestTitle(newTitle);
+  await visitor.locator('#btn-lang').click();
+  await suggestTitle(hindiTitle);
+  await expect(visitor).toHaveTitle(`${newTitle} / ${hindiTitle}`);
+
+  const bystander = await newVisitor(browser, contextOptions);
+  await bystander.goto(`/${village.slug}`);
+  await expect(bystander).toHaveTitle(village.title);
+
+  await signInAsAdmin(page);
+  const queue = page.locator('#queue-box .q-card');
+  await expect(queue).toHaveCount(3);
+  await queue.filter({ hasText: 'Unwanted Title' }).getByRole('button', { name: 'Reject' }).click();
+  await expect(queue).toHaveCount(2);
+  await queue.filter({ hasText: newTitle }).getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(queue).toHaveCount(1);
+  await queue.filter({ hasText: hindiTitle }).getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(page.locator('#queue-box')).toContainText('No pending edits.');
+  await expect(page).toHaveTitle(`${newTitle} · Admin`);
+
+  for (const person of [visitor, bystander]) {
+    await person.reload();
+    await expect(person).toHaveTitle(`${newTitle} / ${hindiTitle}`);
+  }
+
+  await page.locator('#history-list .h-card').filter({ hasText: newTitle }).getByRole('button', { name: 'Revert' }).click();
+  await expect(page.locator('#history-list .h-card--reverted')).toContainText(newTitle);
+  await bystander.reload();
+  await expect(bystander).toHaveTitle(`${village.title} / ${hindiTitle}`);
   await visitor.context().close();
   await bystander.context().close();
 });

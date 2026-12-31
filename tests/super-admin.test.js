@@ -494,6 +494,35 @@ describe('Phase D1: Super-Admin Console (/admin)', () => {
     expect(root.querySelector('button[data-enable="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]')).not.toBeNull();
   });
 
+  test('Delete appears only for village admins and removes the account after confirmation', async () => {
+    const { createSuperAdminApp } = require('../public/js/admin/super-admin.js');
+    const { doc, root } = createFakeDom();
+    let admins = [
+      { id: 'a1', username: 'chief', role: 'super_admin', is_active: true, villages: [] },
+      { id: 'a2', username: 'deputy', role: 'super_admin', is_active: true, villages: [] },
+      { id: 'a3', username: 'lost_admin', role: 'village_admin', is_active: true, villages: [] },
+    ];
+    const api = {
+      authStatus: jest.fn(async () => ({ authed: true, username: 'chief', role: 'super_admin' })),
+      listVillages: jest.fn(async () => []),
+      listAdmins: jest.fn(async () => admins),
+      deleteAdmin: jest.fn(async (id) => { admins = admins.filter((a) => a.id !== id); }),
+    };
+    const confirmSpy = jest.fn(() => false);
+    await createSuperAdminApp({ root, doc, win: { confirm: confirmSpy }, api }).boot();
+
+    expect(root.querySelectorAll('button[data-delete]').map((b) => b.dataset.delete)).toEqual(['a3']);
+    await root.querySelector('button[data-delete="a3"]').dispatch('click');
+    expect(confirmSpy.mock.calls[0][0]).toMatch(/lost_admin.*cannot be undone/);
+    expect(api.deleteAdmin).not.toHaveBeenCalled();
+
+    confirmSpy.mockReturnValue(true);
+    await root.querySelector('button[data-delete="a3"]').dispatch('click');
+    expect(api.deleteAdmin).toHaveBeenCalledWith('a3');
+    expect(root.querySelector('button[data-delete="a3"]')).toBeNull();
+    expect(root.querySelector('#admin-status-msg').textContent).toBe('Deleted "lost_admin".');
+  });
+
   test('supports one-time bootstrap flow when bootstrap_available is true', async () => {
     const { createSuperAdminApp } = require('../public/js/admin/super-admin.js');
     const { doc, root } = createFakeDom();

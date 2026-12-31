@@ -374,4 +374,23 @@ router.patch('/admins/:id', requireSuperAdmin, validateBody(adminPatchSchema), a
   }
 });
 
+// DELETE /api/super/admins/:id (village admins only; sessions and assignments go
+// with the account, and history rows stay but no longer name who resolved them)
+router.delete('/admins/:id', requireSuperAdmin, async (req, res, next) => {
+  const idParsed = uuidSchema.safeParse(req.params.id);
+  if (!idParsed.success) return res.status(400).json({ error: 'Invalid admin id' });
+  try {
+    const { rows } = await pool.query(
+      "DELETE FROM admin_user WHERE id = $1 AND role = 'village_admin' RETURNING id",
+      [idParsed.data]
+    );
+    if (rows[0]) return res.json({ deleted: rows[0].id });
+    const existing = await pool.query('SELECT id FROM admin_user WHERE id = $1', [idParsed.data]);
+    if (!existing.rows[0]) return res.status(404).json({ error: 'Admin user not found' });
+    return res.status(400).json({ error: 'Only village admins can be deleted' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 module.exports = router;

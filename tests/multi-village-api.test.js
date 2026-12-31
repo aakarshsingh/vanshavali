@@ -553,6 +553,46 @@ describe('Phase B3: Multi-Village API, Passcode Gate, Pagination & Super-Admin',
     expect(afterDisable.status).toBe(401);
   });
 
+  test('deleting a village admin ends their session, keeps history, and frees the username', async () => {
+    const account = { username: 'lost_admin', password: 'LostPass123!' };
+    const create = () => apiPost('/api/super/admins', '10.0.6.2')
+      .set('Cookie', superCookie)
+      .send({ ...account, tree_ids: [suryapurTreeId] });
+    const adminId = (await create()).body.admin.id;
+    const login = await apiPost('/api/v/suryapur/auth/login', '10.0.6.3').send(account);
+    const cookie = extractCookies(login);
+    const person = await apiPost('/api/v/suryapur/persons', '10.0.6.3').set('Cookie', cookie).send({ name_en: 'Kept Person' });
+    expect(person.status).toBe(201);
+
+    const url = `/api/super/admins/${adminId}`;
+    expect((await apiDelete(url, '10.0.6.4')).status).toBe(401);
+    expect((await apiDelete(url, '10.0.6.4').set('Cookie', cookie)).status).toBe(403);
+
+    const deleted = await apiDelete(url, '10.0.6.4').set('Cookie', superCookie);
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toEqual({ deleted: adminId });
+
+    const me = await request(app).get('/api/v/suryapur/auth/me').set('Cookie', cookie);
+    expect(me.status).toBe(401);
+    const { rows } = await pool.query('SELECT * FROM change_request WHERE target_id = $1', [person.body.id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].resolved_by).toBeNull();
+    expect((await pool.query('SELECT * FROM village_admin WHERE admin_user_id = $1', [adminId])).rows).toEqual([]);
+
+    expect((await apiDelete(url, '10.0.6.4').set('Cookie', superCookie)).status).toBe(404);
+    const again = await create();
+    expect(again.status).toBe(201);
+    await apiDelete(`/api/super/admins/${again.body.admin.id}`, '10.0.6.4').set('Cookie', superCookie);
+  });
+
+  test('super-admin accounts cannot be deleted', async () => {
+    const { rows } = await pool.query("SELECT id FROM admin_user WHERE role = 'super_admin'");
+    const res = await apiDelete(`/api/super/admins/${rows[0].id}`, '10.0.6.5').set('Cookie', superCookie);
+    expect(res.status).toBe(400);
+    expect((await apiDelete('/api/super/admins/not-an-id', '10.0.6.5').set('Cookie', superCookie)).status).toBe(400);
+    expect((await pool.query('SELECT id FROM admin_user WHERE id = $1', [rows[0].id])).rows).toHaveLength(1);
+  });
+
   test('PATCH /tree, relationships cycle/delete, revert endpoint, and reconcileLineage advisory lock work cleanly', async () => {
     const { reconcileLineage } = require('../src/routes/lineage');
 

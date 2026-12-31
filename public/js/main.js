@@ -53,6 +53,7 @@ const toggleEmptyHint = (visible) => {
 
 function handleStateRender(next, prev) {
   if (next.tree === prev.tree && next.persons === prev.persons && next.relationships === prev.relationships && next.lang === prev.lang) return;
+  if (next.tree?.title_en) document.title = [next.tree.title_en, next.tree.title_hi].filter(Boolean).join(' / ');
   window.renderTree?.(next); window.__reapplyScale?.(); window.updateMinimap?.();
 }
 
