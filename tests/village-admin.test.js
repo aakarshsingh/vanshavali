@@ -352,6 +352,58 @@ describe('Phase D2: Village-Admin Console (/:slug/admin and /mock/admin)', () =>
     expect(root.innerHtmlWrites).toBe(0);
   });
 
+  test('browser tab names the village only while signed in, and follows title edits', async () => {
+    const { createVillageAdminApp } = require('../public/js/admin/village-admin.js');
+    const { doc, root, demoBanner } = createFakeDom();
+    const genericTitle = 'Village Admin · Vanshavali';
+    doc.title = genericTitle;
+    let authed = false;
+    let settings = { title_en: 'Suryapur Lineage', title_hi: null, ancestor_strip_enabled: false };
+    const api = {
+      isMock: false,
+      authStatus: async () => ({ authed, username: 'mgr' }),
+      login: async () => { authed = true; return { username: 'mgr' }; },
+      logout: async () => { authed = false; },
+      getSettings: async () => settings,
+      updateSettings: async (patch) => { settings = { ...settings, ...patch }; return settings; },
+      setModeration: async () => { throw Object.assign(new Error('Unauthorized'), { status: 401 }); },
+      listPersons: async () => [],
+      getTree: async () => ({ tree: {}, persons: [], relationships: [] }),
+      getLineage: async () => ({ ancestors: [], focal: null }),
+      listChanges: async () => [],
+    };
+    const signIn = async () => {
+      root.querySelector('#va-user').value = 'mgr';
+      root.querySelector('#va-pass').value = 'StrongPass123!';
+      await root.querySelector('#village-login-form').dispatch('submit');
+      await flushMicrotasks();
+    };
+
+    await createVillageAdminApp({ root, doc, win: {}, client: api, slug: 'suryapur', demoBanner }).boot();
+    expect(doc.title).toBe(genericTitle);
+
+    await signIn();
+    expect(doc.title).toBe('Suryapur Lineage · Admin');
+
+    root.querySelector('#tp-title-en').value = 'Suryapur Family';
+    await root.querySelector('#tree-profile-form').dispatch('submit');
+    await flushMicrotasks();
+    expect(doc.title).toBe('Suryapur Family · Admin');
+    expect(root.querySelector('h1').textContent).toBe('Suryapur Family · Admin');
+
+    await root.querySelector('#btn-logout').dispatch('click');
+    await flushMicrotasks();
+    expect(doc.title).toBe(genericTitle);
+
+    // An expired session returns to the sign-in form, so the name goes too.
+    await signIn();
+    expect(doc.title).toBe('Suryapur Family · Admin');
+    await root.querySelector('#mod-toggle').dispatch('change');
+    await flushMicrotasks();
+    expect(root.querySelector('#village-login-form')).not.toBeNull();
+    expect(doc.title).toBe(genericTitle);
+  });
+
   test('Tree Profile & Ancestor Strip edits EN/HI title, focal person dropdown, strip toggle, and era caption on /mock/admin', async () => {
     const { createVillageAdminApp } = require('../public/js/admin/village-admin.js');
     const { doc, root, demoBanner } = createFakeDom();

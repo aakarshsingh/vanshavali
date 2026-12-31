@@ -51,7 +51,7 @@ export function passcodeStatusText(pc) {
   return 'Passcode: Set (gates off)';
 }
 
-export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner }) {
+export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner, genericTitle = doc.title }) {
   const treeHref = `/${encodeURIComponent(slug)}`;
   const state = { username: null, settings: null, passcode: { ...DEFAULT_PASSCODE }, people: [], lineage: [], lineageFocal: null };
   let refs = null;
@@ -65,6 +65,7 @@ export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner
   };
   const canTranslit = () => typeof document !== 'undefined' && doc === document;
   const setAuthLayout = (on) => { if (doc.body && doc.body.classList) doc.body.classList.toggle('super-auth-mode', on); };
+  const showTitle = () => (doc.title = `${state.settings.title_en || slug} · Admin`);
 
   function mountDemoBanner() {
     const banner = demoBanner || (doc.getElementById ? doc.getElementById('demo-banner') : null);
@@ -93,6 +94,7 @@ export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner
 
   function renderLogin(notice = '') {
     setAuthLayout(true);
+    doc.title = genericTitle;
     root.textContent = '';
     const u = field('Username', { type: 'text', id: 'va-user', autocomplete: 'username', required: 'true' });
     const p = field('Password', { type: 'password', id: 'va-pass', autocomplete: 'current-password', required: 'true' });
@@ -169,7 +171,7 @@ export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner
       try {
         await withBusy(saveBtn, 'Saving…', async () => {
           state.settings = { ...state.settings, ...(await client.updateSettings(payload)) };
-          if (refs.headerTitle) refs.headerTitle.textContent = `${state.settings.title_en || slug} · Admin`;
+          if (refs.headerTitle) refs.headerTitle.textContent = showTitle();
           if (syncLineageVisibility()) await reloadLineage();
           if (curation) await curation.reloadHistory();
           setMsg(okEl, 'Tree profile saved.');
@@ -349,7 +351,7 @@ export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner
     try { state.settings = await client.getSettings(); state.passcode = state.settings.passcode || { ...DEFAULT_PASSCODE }; }
     catch (err) { if (!handleUnauthorized(err)) root.append(h('div', { class: 'admin-loading form-error', text: err.message })); return; }
 
-    const headerTitle = h('h1', { text: `${state.settings.title_en || slug} · Admin` });
+    const headerTitle = h('h1', { text: showTitle() });
     const logoutBtn = h('button', { type: 'button', class: 'btn btn-ghost', id: 'btn-logout', text: 'Log out' });
     logoutBtn.addEventListener('click', async () => { logoutBtn.disabled = true; try { await client.logout(); } catch { /* ignore */ } await boot(); });
     const { card: profileCard, focalSelect } = buildTreeProfileCard();
@@ -360,7 +362,7 @@ export function createVillageAdminApp({ root, doc, win, client, slug, demoBanner
       doc, win, client, h, setMsg, withBusy, onUnauthorized: handleUnauthorized,
       onPeopleUpdated: (list) => { state.people = list; populateFocalDropdown(); },
       onDataMutated: async () => {
-        try { state.settings = { ...state.settings, ...(await client.getSettings()) }; if (refs.headerTitle) refs.headerTitle.textContent = `${state.settings.title_en || slug} · Admin`; } catch { /* ignore */ }
+        try { state.settings = { ...state.settings, ...(await client.getSettings()) }; if (refs.headerTitle) refs.headerTitle.textContent = showTitle(); } catch { /* ignore */ }
         await reloadLineage();
       },
     });

@@ -93,6 +93,24 @@ test('a suggested name change shows on the tree once approved', async ({ page, i
   await expect(card(page, 'Rajendra Verma')).toHaveCount(0);
 });
 
+test('the browser tab shows the title and follows edits on both pages', async ({ page }) => {
+  await openTree(page);
+  await expect(page).toHaveTitle('Suryapur Vanshavali / सूर्यपुर वंशावली');
+  await page.locator('#btn-lock').click();
+  await page.evaluate(() => window.editTitle());
+  await page.locator('#title-edit-input').fill('Suryapur Lineage');
+  await page.locator('#title-edit-dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveTitle('Suryapur Lineage / सूर्यपुर वंशावली');
+
+  await page.goto('/mock/admin');
+  await expect(page).toHaveTitle('Suryapur Vanshavali · Admin');
+  await page.locator('#queue-box .q-card').getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(page).toHaveTitle('Suryapur Lineage · Admin');
+  await page.locator('#tp-title-en').fill('Suryapur Family');
+  await page.locator('#tp-save').click();
+  await expect(page).toHaveTitle('Suryapur Family · Admin');
+});
+
 test('the demo admin adds a person and resets the demo', async ({ page }) => {
   await page.goto('/mock/admin');
   await expect(page.locator('#people-filtered-count')).toHaveText('18 people');

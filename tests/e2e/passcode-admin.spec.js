@@ -45,10 +45,12 @@ async function newVisitor(browser, contextOptions) {
 
 async function signInAsAdmin(page) {
   await page.goto(`/${village.slug}/admin`);
+  await expect(page).toHaveTitle('Village Admin · Vanshavali');
   await page.locator('#va-user').fill(village.admin.username);
   await page.locator('#va-pass').fill(village.admin.password);
   await page.locator('#va-submit').click();
   await expect(page.locator('#passcode-card')).toBeVisible();
+  await expect(page).toHaveTitle(`${village.title} · Admin`);
 }
 
 async function savePasscode(page, passcode, { view, edit }) {
@@ -77,6 +79,7 @@ test('View passcode hides the village until unlocked, and changing it locks visi
   const gate = visitor.locator('#passcode-gate');
   await expect(gate).toContainText('Protected Vanshavali');
   await expect(visitor.locator('body')).not.toContainText(village.title);
+  await expect(visitor).toHaveTitle('Vanshavali / वंशावली');
   await expect(card(visitor, 'Gopal Verma')).toHaveCount(0);
   expect((await visitor.request.get(`/api/v/${village.slug}/tree`)).status()).toBe(401);
 
@@ -87,6 +90,8 @@ test('View passcode hides the village until unlocked, and changing it locks visi
   await gate.locator('input').fill(PASSCODE);
   await gate.getByRole('button', { name: 'Unlock' }).click();
   await expect(card(visitor, 'Gopal Verma')).toBeVisible();
+  // This village has no Hindi title, so there is no slash either.
+  await expect(visitor).toHaveTitle(village.title);
   await visitor.reload();
   await expect(card(visitor, 'Gopal Verma')).toBeVisible();
 
