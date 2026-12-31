@@ -178,3 +178,57 @@ test('visitor suggestions are approved with edits, rejected and reverted by the 
   await visitor.context().close();
   await bystander.context().close();
 });
+
+test('visitor title suggestions reach the queue and can be approved, rejected and reverted', async ({ page, browser, contextOptions }) => {
+  page.on('dialog', (dialog) => dialog.accept());
+  const visitor = await newVisitor(browser, contextOptions);
+  await visitor.goto(`/${village.slug}`);
+  await expect(visitor).toHaveTitle(village.title);
+  await visitor.locator('#btn-lock').click();
+
+  const suggestTitle = async (title) => {
+    await visitor.evaluate(() => window.editTitle());
+    const dialog = visitor.locator('#title-edit-dialog');
+    await dialog.locator('input').fill(title);
+    await dialog.getByRole('button').last().click();
+    await expect(dialog).toBeHidden();
+  };
+  const newTitle = `${village.title} Lineage`;
+  const hindiTitle = 'चंदनपुर वंशावली';
+  await suggestTitle('Unwanted Title');
+  await expect(visitor.locator('#toast')).toHaveText('Submitted to admin for approval');
+  await suggestTitle(newTitle);
+  await visitor.locator('#btn-lang').click();
+  await suggestTitle(hindiTitle);
+  await expect(visitor).toHaveTitle(`${newTitle} / ${hindiTitle}`);
+
+  const bystander = await newVisitor(browser, contextOptions);
+  await bystander.goto(`/${village.slug}`);
+  await expect(bystander).toHaveTitle(village.title);
+
+  // The super-admin session also administers villages, and reusing it here
+  // saves two sign-ins, which are limited to 10 per 15 minutes.
+  await page.context().addCookies((await api.storageState()).cookies);
+  await page.goto(`/${village.slug}/admin`);
+  const queue = page.locator('#queue-box .q-card');
+  await expect(queue).toHaveCount(3);
+  await queue.filter({ hasText: 'Unwanted Title' }).getByRole('button', { name: 'Reject' }).click();
+  await expect(queue).toHaveCount(2);
+  await queue.filter({ hasText: newTitle }).getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(queue).toHaveCount(1);
+  await queue.filter({ hasText: hindiTitle }).getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(page.locator('#queue-box')).toContainText('No pending edits.');
+  await expect(page).toHaveTitle(`${newTitle} · Admin`);
+
+  for (const person of [visitor, bystander]) {
+    await person.reload();
+    await expect(person).toHaveTitle(`${newTitle} / ${hindiTitle}`);
+  }
+
+  await page.locator('#history-list .h-card').filter({ hasText: newTitle }).getByRole('button', { name: 'Revert' }).click();
+  await expect(page.locator('#history-list .h-card--reverted')).toContainText(newTitle);
+  await bystander.reload();
+  await expect(bystander).toHaveTitle(`${village.title} / ${hindiTitle}`);
+  await visitor.context().close();
+  await bystander.context().close();
+});

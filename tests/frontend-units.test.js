@@ -943,7 +943,7 @@ describe('Phase E1: mutate.js direct and queued paths', () => {
       { op_type: 'create', entity: 'person', payload: { name_en: 'New', parent_id: 'a' }, client_token: 'token-1' },
       { op_type: 'update', entity: 'person', target_id: 'b', payload: { name_en: 'B2' }, client_token: 'token-1' },
       { op_type: 'delete', entity: 'person', target_id: 'b', client_token: 'token-1' },
-      { op_type: 'update', entity: 'tree', payload: { title_hi: 'शीर्षक' }, client_token: 'token-1' },
+      { op_type: 'update', entity: 'tree', target_id: 't1', payload: { title_hi: 'शीर्षक' }, client_token: 'token-1' },
     ]);
     expect(window.overlay.add).toHaveBeenCalledTimes(4);
     expect(window.refreshWithOverlay).toHaveBeenCalledTimes(4);
