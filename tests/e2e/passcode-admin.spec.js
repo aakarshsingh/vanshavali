@@ -7,8 +7,14 @@ const SUPER = { username: 'e2e-super', password: process.env.E2E_BOOTSTRAP_TOKEN
 const PASSCODE = 'mango-tree';
 const card = (page, name) => page.locator(`#tree-viewport .node[data-name-en="${name}"]`);
 
+// Rate limits count per address, so every simulated person gets a private one of
+// their own. Sharing localhost would add up all visitors and trip the limits.
+const ownAddress = () => ({ 'X-Forwarded-For': `10.${[...crypto.randomBytes(3)].join('.')}` });
+
 let api;
 let village;
+
+test.use({ extraHTTPHeaders: async ({}, use) => use(ownAddress()) });
 
 async function call(method, path, data) {
   const res = await api[method](path, { data });
@@ -17,7 +23,7 @@ async function call(method, path, data) {
 }
 
 test.beforeAll(async ({}, testInfo) => {
-  api = await request.newContext({ baseURL: testInfo.project.use.baseURL });
+  api = await request.newContext({ baseURL: testInfo.project.use.baseURL, extraHTTPHeaders: ownAddress() });
   // The first worker creates the super-admin and later workers sign in.
   const created = await api.post('/api/super/auth/bootstrap', {
     data: { bootstrap_token: process.env.E2E_BOOTSTRAP_TOKEN, ...SUPER },
@@ -39,7 +45,7 @@ test.beforeEach(async () => {
 });
 
 async function newVisitor(browser, contextOptions) {
-  const context = await browser.newContext(contextOptions);
+  const context = await browser.newContext({ ...contextOptions, extraHTTPHeaders: ownAddress() });
   return context.newPage();
 }
 
@@ -206,10 +212,7 @@ test('visitor title suggestions reach the queue and can be approved, rejected an
   await bystander.goto(`/${village.slug}`);
   await expect(bystander).toHaveTitle(village.title);
 
-  // The super-admin session also administers villages, and reusing it here
-  // saves two sign-ins, which are limited to 10 per 15 minutes.
-  await page.context().addCookies((await api.storageState()).cookies);
-  await page.goto(`/${village.slug}/admin`);
+  await signInAsAdmin(page);
   const queue = page.locator('#queue-box .q-card');
   await expect(queue).toHaveCount(3);
   await queue.filter({ hasText: 'Unwanted Title' }).getByRole('button', { name: 'Reject' }).click();
