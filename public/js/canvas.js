@@ -200,7 +200,6 @@ function initCanvas() {
     if (isControlTarget(e.target)) return;
 
     const onNode = isNodeTarget(e.target);
-    if (e.pointerType === 'mouse' && onNode) return;
 
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 

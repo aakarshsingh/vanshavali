@@ -111,6 +111,51 @@ test('the browser tab shows the title and follows edits on both pages', async ({
   await expect(page).toHaveTitle('Suryapur Family · Admin');
 });
 
+const selectedText = (page) => page.evaluate(() => String(window.getSelection()));
+const scrollLeft = (page) => page.locator('#tree-viewport').evaluate((el) => el.scrollLeft);
+
+// Drags 120px right to left and returns the text selected just before release.
+async function dragLeftFrom(page, target) {
+  const box = await target.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 120, y + 20, { steps: 10 });
+  const selected = await selectedText(page);
+  await page.mouse.up();
+  return selected;
+}
+
+for (const mode of ['locked', 'unlocked']) {
+  test(`dragging the ${mode} tree with a mouse pans from a card and selects no text`, async ({ page, isMobile }) => {
+    test.skip(isMobile, 'mouse only');
+    await openTree(page);
+    if (mode === 'unlocked') await page.locator('#btn-lock').click();
+    const focal = card(page, 'Mahendra Verma');
+    const panel = page.locator(mode === 'locked' ? '#person-sheet' : '#sidebar');
+
+    // The page centres the tree shortly after it loads.
+    await expect.poll(() => scrollLeft(page)).toBeGreaterThan(0);
+    const before = await scrollLeft(page);
+    expect(await dragLeftFrom(page, focal.locator('text').filter({ hasText: 'Mahendra' }).first())).toBe('');
+    expect(await scrollLeft(page)).toBeCloseTo(before + 120, 0);
+    await expect(panel).not.toHaveClass(/open/);
+
+    expect(await dragLeftFrom(page, page.locator('#tree-viewport .collapse-toggle').first())).toBe('');
+
+    // A plain click still opens the person, where the name can be copied.
+    await focal.click();
+    await expect(panel).toHaveClass(/open/);
+    if (mode === 'locked') {
+      await page.locator('#sheet-title').selectText();
+      expect(await selectedText(page)).toContain('Mahendra Verma');
+    } else {
+      await expect(page.locator('#f-name-en')).toHaveValue('Mahendra Verma');
+    }
+  });
+}
+
 test('the demo admin adds a person and resets the demo', async ({ page }) => {
   await page.goto('/mock/admin');
   await expect(page.locator('#people-filtered-count')).toHaveText('18 people');
