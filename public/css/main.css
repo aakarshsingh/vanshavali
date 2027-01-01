@@ -151,6 +151,8 @@ main {
   display: block;
   transform-origin: 0 0;
   touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .empty-hint {
