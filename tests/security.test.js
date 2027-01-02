@@ -70,6 +70,7 @@ const {
   redactPublicHistoryEntry,
 } = require('../src/services/changelog');
 const { createSuperAdmin } = require('../scripts/create-superadmin');
+const server = require('../server');
 
 async function setupMigratedPool() {
   const pool = createFreshMockPool();
@@ -226,6 +227,49 @@ describe('Phase B2: security headers, cache-control, body limit, CSRF, and rate 
       .set('Sec-Fetch-Site', 'same-origin')
       .send(bigPayload);
     expect(overLimit.status).toBe(413);
+  });
+
+  test.each(['/mock', '/mock/admin'])('lets only me.aakarsh.app frame the demo page %s', async (path) => {
+    const res = await request(server).get(path);
+    expect(res.status).toBe(200);
+    const csp = res.headers['content-security-policy'].split(';');
+    expect(csp).toContain('frame-ancestors https://me.aakarsh.app');
+    // X-Frame-Options cannot name one site, so it would block the lab too.
+    expect(res.headers).not.toHaveProperty('x-frame-options');
+
+    // Framing is the only difference from every other page.
+    const family = await request(server).get('/suryapur');
+    const familyCsp = family.headers['content-security-policy'].split(';');
+    const withoutFraming = (list) => list.filter((d) => !d.startsWith('frame-ancestors'));
+    expect(withoutFraming(csp)).toEqual(withoutFraming(familyCsp));
+    for (const name of ['strict-transport-security', 'x-content-type-options', 'referrer-policy']) {
+      expect(res.headers[name]).toBe(family.headers[name]);
+    }
+  });
+
+  test.each([
+    ['a family page', '/suryapur', 200],
+    ['a family admin page', '/suryapur/admin', 200],
+    ['the super-admin page', '/admin', 200],
+    ['a family page with a demo query', '/suryapur?next=/mock', 200],
+    ['a family whose name starts with mock', '/mockpur', 200],
+    ['the HTML file behind every tree', '/index.html', 200],
+    ['the HTML file behind every admin page', '/admin.html', 200],
+    ['the home redirect', '/', 302],
+    ['an unknown API address', '/api/mock', 404],
+  ])('refuses to let any site frame %s', async (_name, path, status) => {
+    const res = await request(server).get(path);
+    expect(res.status).toBe(status);
+    expect(res.headers['content-security-policy'].split(';')).toContain("frame-ancestors 'none'");
+    expect(res.headers['x-frame-options']).toBe('DENY');
+  });
+
+  test('refuses to let any site frame an address below the demo', async () => {
+    // Express's own 404 page replaces the CSP, so only X-Frame-Options is left.
+    const res = await request(server).get('/mock/other');
+    expect(res.status).toBe(404);
+    expect(res.headers['content-security-policy']).not.toContain('me.aakarsh.app');
+    expect(res.headers['x-frame-options']).toBe('DENY');
   });
 
   test('blocks cross-site Sec-Fetch-Site, mismatched Origin, and non-JSON mutating API requests', async () => {
