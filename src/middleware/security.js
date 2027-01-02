@@ -5,13 +5,18 @@ const JSON_BODY_LIMIT = '16kb';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ALLOWED_FETCH_SITES = new Set(['same-origin', 'none']);
 
+// The computer lab on me.aakarsh.app shows the demo in a frame. Only these two
+// pages allow that, because they only hold made-up data, kept in the browser.
+const DEMO_PAGES = new Set(['/mock', '/mock/admin']);
+const DEMO_FRAME_ANCESTOR = 'https://me.aakarsh.app';
+
 // Railway puts two proxies in front of the app and sends X-Forwarded-For as
 // "visitor, edge", so trusting two hops makes req.ip the visitor's address.
 function configureTrustProxy(app) {
   app.set('trust proxy', 2);
 }
 
-function securityHeaders() {
+function createHelmet({ frameAncestor, frameguard }) {
   return helmet({
     contentSecurityPolicy: {
       directives: {
@@ -24,17 +29,25 @@ function securityHeaders() {
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
-        frameAncestors: ["'none'"],
+        frameAncestors: [frameAncestor],
       },
     },
     hsts: {
       maxAge: 31536000,
       includeSubDomains: true,
     },
-    frameguard: { action: 'deny' },
+    frameguard,
     noSniff: true,
     referrerPolicy: { policy: 'same-origin' },
   });
+}
+
+function securityHeaders() {
+  const strict = createHelmet({ frameAncestor: "'none'", frameguard: { action: 'deny' } });
+  // X-Frame-Options cannot name one site, so the demo relies on frame-ancestors.
+  const demo = createHelmet({ frameAncestor: DEMO_FRAME_ANCESTOR, frameguard: false });
+  // An exact match, so any other spelling of an address stays strict.
+  return (req, res, next) => (DEMO_PAGES.has(req.path) ? demo : strict)(req, res, next);
 }
 
 function jsonBodyParser() {
